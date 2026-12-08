@@ -2,7 +2,7 @@
 from typing import Union, cast, Any, Tuple, Dict
 
 # 3rd party dependencies
-from flask import Blueprint, request
+from flask import Blueprint, redirect, request, url_for
 from numpy.typing import NDArray
 
 # project dependencies
@@ -330,4 +330,59 @@ def build_index() -> Tuple[Dict[str, Any], int]:
         l2_normalize=input_args.get("l2_normalize", False),
         database_type=variables.database_type,
         connection_details=variables.conection_details,
+    )
+
+
+@blueprint.route("/liveness")  # type: ignore[misc]
+def liveness_demo() -> Any:
+    """Serve the demo page that runs a screen color liveness challenge in the browser."""
+    return redirect(url_for("static", filename="liveness.html"))
+
+
+@blueprint.route("/liveness/challenge", methods=["POST"])  # type: ignore[misc]
+def liveness_challenge() -> Tuple[Dict[str, Any], int]:
+    # load injected variables and container
+    variables: Variables = blueprint.variables  # type: ignore[attr-defined]
+    container: Container = blueprint.container  # type: ignore[attr-defined]
+    if not container.auth_service.validate(request.headers):
+        return {"message": "Invalid or missing authentication token"}, 401
+
+    try:
+        input_args = read_options()
+    except ValueError as err:
+        return {"exception": str(err)}, 400
+
+    return service.liveness_challenge(
+        secret=variables.liveness_secret,
+        ttl_seconds=variables.liveness_challenge_ttl,
+        num_phases=int(input_args.get("num_phases", 6)),
+        frames_per_phase=int(input_args.get("frames_per_phase", 5)),
+    )
+
+
+@blueprint.route("/liveness/verify", methods=["POST"])  # type: ignore[misc]
+def liveness_verify() -> Tuple[Dict[str, Any], int]:
+    # load injected variables and container
+    variables: Variables = blueprint.variables  # type: ignore[attr-defined]
+    container: Container = blueprint.container  # type: ignore[attr-defined]
+    if not container.auth_service.validate(request.headers):
+        return {"message": "Invalid or missing authentication token"}, 401
+
+    # the frames are base64 data urls, which only fits a json body
+    if not request.is_json:
+        return {"exception": "Liveness verify expects a json body."}, 400
+
+    input_args = request.get_json()
+    if not isinstance(input_args, dict):
+        return {"exception": "Expected a JSON object with named options"}, 400
+
+    anti_spoofing = str(input_args.get("anti_spoofing", False)).strip().lower()
+
+    return service.liveness_verify(
+        secret=variables.liveness_secret,
+        token=cast(str, input_args.get("challenge")),
+        frames=input_args.get("frames", []),
+        detector_backend=input_args.get("detector_backend", "opencv"),
+        min_frames_per_phase=int(input_args.get("min_frames_per_phase", 2)),
+        anti_spoofing=anti_spoofing in ("true", "1"),
     )

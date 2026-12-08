@@ -8,7 +8,9 @@ from numpy.typing import NDArray
 
 # project dependencies
 from deepface import DeepFace
+from deepface.commons import image_utils
 from deepface.commons.logger import Logger
+from deepface.modules import liveness
 
 logger = Logger()
 
@@ -228,3 +230,81 @@ def build_index(
         logger.error(str(err))
         logger.error(tb_str)
         return {"error": f"Exception while building index: {str(err)} - {tb_str}"}, 400
+
+
+def liveness_challenge(
+    secret: str,
+    ttl_seconds: int,
+    num_phases: int,
+    frames_per_phase: int,
+) -> Tuple[Dict[str, Any], int]:
+    try:
+        challenge = liveness.issue_challenge(
+            secret=secret,
+            num_phases=num_phases,
+            ttl_seconds=ttl_seconds,
+            frames_per_phase=frames_per_phase,
+        )
+        return to_native(challenge), 200
+    except Exception as err:
+        tb_str = traceback.format_exc()
+        logger.error(str(err))
+        logger.error(tb_str)
+        return {"error": f"Exception while issuing liveness challenge: {err} - {tb_str}"}, 400
+
+
+def liveness_verify(
+    secret: str,
+    token: str,
+    frames: List[Dict[str, Any]],
+    detector_backend: str,
+    min_frames_per_phase: int,
+    anti_spoofing: bool,
+) -> Tuple[Dict[str, Any], int]:
+    try:
+        colors = liveness.read_challenge(secret=secret, token=token)
+        grouped_images = _group_frames_by_phase(frames=frames, num_phases=len(colors))
+        phase_frames = [
+            [image_utils.load_image_from_base64(encoded_img) for encoded_img in group]
+            for group in grouped_images
+        ]
+        result = liveness.analyze_flash_liveness(
+            phase_frames=phase_frames,
+            colors=[color for _, color in colors],
+            detector_backend=detector_backend,
+            min_frames_per_phase=min_frames_per_phase,
+        )
+        if anti_spoofing:
+            # the passive fasnet verdict is reported beside the reflection one and never
+            # merged into it, so a caller can weigh the two signals on its own
+            result["antispoofing"] = liveness.analyze_antispoofing(
+                phase_frames=phase_frames, detector_backend=detector_backend
+            )
+        return to_native(result), 200
+    except Exception as err:
+        tb_str = traceback.format_exc()
+        logger.error(str(err))
+        logger.error(tb_str)
+        return {"error": f"Exception while verifying liveness: {str(err)} - {tb_str}"}, 400
+
+
+def _group_frames_by_phase(frames: List[Dict[str, Any]], num_phases: int) -> List[List[str]]:
+    """
+    Sort the uploaded frames into one bucket per color phase, keeping upload order within
+    a bucket so that phases may arrive out of order.
+    """
+    if not isinstance(frames, list) or len(frames) == 0:
+        raise ValueError("Expected a non empty 'frames' list in the request.")
+
+    grouped: List[List[str]] = [[] for _ in range(num_phases)]
+    for frame in frames:
+        if not isinstance(frame, dict):
+            raise ValueError("Every item of 'frames' must be an object with 'phase' and 'img'.")
+        phase = frame.get("phase")
+        encoded_img = frame.get("img")
+        if not isinstance(phase, int) or not 0 <= phase < num_phases:
+            raise ValueError(f"'{phase}' is not a valid phase index for this challenge.")
+        if not encoded_img:
+            raise ValueError(f"Phase {phase} has a frame without an 'img'.")
+        grouped[phase].append(encoded_img)
+    return grouped

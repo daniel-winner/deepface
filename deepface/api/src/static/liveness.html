@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DeepFace 屏幕变色活体检测</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --panel: rgba(18, 18, 22, 0.92);
+            --line: rgba(255, 255, 255, 0.14);
+            --text: #f2f2f5;
+            --muted: #9a9aa6;
+            --ok: #35d07f;
+            --bad: #ff5f56;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: #0b0b0f;
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+        }
+
+        /* the whole viewport turns into the light source, so it must sit above the page */
+        #flash {
+            position: fixed;
+            inset: 0;
+            z-index: 900;
+            background: #14141a;
+            transition: background-color 90ms linear;
+            pointer-events: none;
+        }
+
+        #stage {
+            position: relative;
+            z-index: 901;
+            width: min(560px, 100%);
+        }
+
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 16px;
+            padding: 22px;
+            backdrop-filter: blur(12px);
+        }
+
+        h1 {
+            font-size: 19px;
+            margin: 0 0 4px;
+        }
+
+        .sub {
+            color: var(--muted);
+            font-size: 13px;
+            margin: 0 0 18px;
+            line-height: 1.6;
+        }
+
+        #preview-wrap {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 4 / 3;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #000;
+            border: 1px solid var(--line);
+            margin-bottom: 16px;
+        }
+
+        #preview {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+
+        #phase-badge {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(0, 0, 0, 0.6);
+            font-size: 12px;
+            letter-spacing: 0.4px;
+        }
+
+        button {
+            width: 100%;
+            padding: 13px;
+            font-size: 15px;
+            font-weight: 600;
+            border: 0;
+            border-radius: 10px;
+            background: #3d6dff;
+            color: #fff;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            background: #2c2c36;
+            color: var(--muted);
+            cursor: not-allowed;
+        }
+
+        #status {
+            margin-top: 14px;
+            font-size: 13px;
+            color: var(--muted);
+            min-height: 20px;
+            line-height: 1.6;
+        }
+
+        #status.error {
+            color: var(--bad);
+        }
+
+        #result {
+            margin-top: 18px;
+            display: none;
+        }
+
+        .verdict {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 17px;
+            font-weight: 700;
+            margin-bottom: 14px;
+        }
+
+        .dot {
+            width: 11px;
+            height: 11px;
+            border-radius: 50%;
+            background: var(--bad);
+        }
+
+        .verdict.live .dot {
+            background: var(--ok);
+        }
+
+        .verdict.live {
+            color: var(--ok);
+        }
+
+        .verdict.anti {
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+
+        #antispoof {
+            display: none;
+        }
+
+        .toggle {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            color: var(--muted);
+            margin-bottom: 12px;
+            cursor: pointer;
+        }
+
+        .toggle input {
+            width: 15px;
+            height: 15px;
+            accent-color: #3d6dff;
+        }
+
+        .signal {
+            margin-bottom: 11px;
+        }
+
+        .signal-head {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: var(--muted);
+            margin-bottom: 5px;
+        }
+
+        .bar {
+            height: 6px;
+            border-radius: 3px;
+            background: rgba(255, 255, 255, 0.1);
+            overflow: hidden;
+        }
+
+        .bar>span {
+            display: block;
+            height: 100%;
+            background: #3d6dff;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+            margin-top: 6px;
+        }
+
+        th,
+        td {
+            text-align: left;
+            padding: 6px 4px;
+            border-bottom: 1px solid var(--line);
+            color: var(--muted);
+        }
+
+        th {
+            color: var(--text);
+            font-weight: 600;
+        }
+
+        .swatch {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+            border: 1px solid var(--line);
+            vertical-align: -2px;
+            margin-right: 6px;
+        }
+
+        .note {
+            font-size: 11px;
+            color: var(--muted);
+            line-height: 1.6;
+            margin-top: 14px;
+            padding-top: 12px;
+            border-top: 1px solid var(--line);
+        }
+
+        /* During the challenge the page itself is the light source. Anything bright that is
+           not part of the color sequence leaks white light onto the face and weakens the
+           signal, so the card goes dark and only the preview stays readable. */
+        body.capturing .card {
+            background: rgba(0, 0, 0, 0.9);
+        }
+
+        body.capturing h1,
+        body.capturing .sub,
+        body.capturing button,
+        body.capturing .toggle,
+        body.capturing #status,
+        body.capturing #result,
+        body.capturing .hint {
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="flash"></div>
+
+    <div id="stage">
+        <div class="card">
+            <h1>屏幕变色活体检测</h1>
+            <p class="sub">
+                检测期间整个页面会依次变成红、绿、蓝等颜色。真人脸会被屏幕光照亮，
+                肤色随之变化；照片或手机重放的视频则保持自己的颜色。
+                请正对摄像头、保持光线稳定，检测约需 10 秒。
+            </p>
+
+            <div id="preview-wrap">
+                <video id="preview" autoplay playsinline muted></video>
+                <div id="phase-badge">未开始</div>
+            </div>
+
+            <label class="toggle">
+                <input type="checkbox" id="anti-spoofing" />
+                同时运行 FasNet 反欺骗模型（独立信号，首次使用需下载模型权重）
+            </label>
+
+            <button id="start">开始检测</button>
+            <div id="status"></div>
+
+            <div id="result">
+                <div class="verdict" id="verdict">
+                    <span class="dot"></span><span id="verdict-text"></span>
+                </div>
+                <div class="verdict anti" id="antispoof">
+                    <span class="dot"></span><span id="antispoof-text"></span>
+                </div>
+                <div id="signals"></div>
+                <table id="phase-table">
+                    <thead>
+                        <tr>
+                            <th>阶段</th>
+                            <th>屏幕颜色</th>
+                            <th>实测肤色</th>
+                            <th>有效帧</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+                <p class="note" id="reject-note"></p>
+            </div>
+
+            <p class="note hint">
+                提示：浏览器若不支持手动锁定曝光和白平衡，摄像头会自动压暗变色光，
+                判定会变保守。检测请在深色房间、屏幕亮度调高下进行。
+            </p>
+        </div>
+    </div>
+
+    <script>
+        // the demo page is served from /static/, so the api lives at the origin root
+        const API_BASE = window.location.origin;
+
+        const PHASE_HOLD_MS = 500;   // let the screen settle and the camera adapt
+        const CAPTURE_INTERVAL_MS = 180;
+        const CAPTURE_WIDTH = 640;
+        const JPEG_QUALITY = 0.72;
+
+        const REASONS = {
+            not_enough_phases: "有效阶段太少，请正对摄像头重做",
+            no_chromatic_response: "肤色没有随屏幕颜色变化，疑似照片或屏幕重放",
+            skin_does_not_track_screen: "肤色变化方向与屏幕颜色不一致",
+            low_liveness_score: "活体置信度不足",
+        };
+
+        const SIGNAL_LABELS = {
+            chroma_agreement: "色度跟随度",
+            chroma_swing: "色度变化幅度",
+            dominant_agreement: "主色通道吻合度",
+        };
+
+        const flash = document.getElementById("flash");
+        const video = document.getElementById("preview");
+        const badge = document.getElementById("phase-badge");
+        const startBtn = document.getElementById("start");
+        const statusEl = document.getElementById("status");
+        const resultEl = document.getElementById("result");
+        const verdictEl = document.getElementById("verdict");
+        const verdictText = document.getElementById("verdict-text");
+        const antiSpoofEl = document.getElementById("antispoof");
+        const antiSpoofText = document.getElementById("antispoof-text");
+        const antiSpoofCheck = document.getElementById("anti-spoofing");
+        const signalsEl = document.getElementById("signals");
+        const tableBody = document.querySelector("#phase-table tbody");
+        const rejectNote = document.getElementById("reject-note");
+
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        function setStatus(text, isError) {
+            statusEl.textContent = text || "";
+            statusEl.classList.toggle("error", Boolean(isError));
+        }
+
+        function setFlash(r, g, b) {
+            flash.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+        }
+
+        async function openCamera() {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+                audio: false,
+            });
+            video.srcObject = stream;
+            await video.play();
+            await new Promise((resolve) => {
+                if (video.videoWidth > 0) return resolve();
+                video.addEventListener("loadedmetadata", resolve, { once: true });
+            });
+            return stream;
+        }
+
+        // Auto exposure and white balance fight the challenge: they neutralize exactly the
+        // color shift the algorithm measures. Manual mode is best effort, Chrome and Safari
+        // on macOS support it, Firefox does not.
+        async function lockCameraControls() {
+            const track = video.srcObject.getVideoTracks()[0];
+            if (!track || typeof track.applyConstraints !== "function") return false;
+            try {
+                await track.applyConstraints({
+                    advanced: [{ exposureMode: "manual", whiteBalanceMode: "manual" }],
+                });
+                return true;
+            } catch (err) {
+                try {
+                    await track.applyConstraints({
+                        advanced: [{ exposureMode: "manual", colorTemperature: { value: 5500 } }],
+                    });
+                    return true;
+                } catch (err2) {
+                    return false;
+                }
+            }
+        }
+
+        function captureFrame() {
+            const scale = Math.min(1, CAPTURE_WIDTH / video.videoWidth);
+            canvas.width = Math.round(video.videoWidth * scale);
+            canvas.height = Math.round(video.videoHeight * scale);
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL("image/jpeg", JPEG_QUALITY);
+        }
+
+        async function fetchChallenge() {
+            const resp = await fetch(`${API_BASE}/liveness/challenge`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({}),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.exception || data.error || `HTTP ${resp.status}`);
+            return data;
+        }
+
+        async function postVerify(challenge, frames, antiSpoofing) {
+            const resp = await fetch(`${API_BASE}/liveness/verify`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ challenge, frames, anti_spoofing: antiSpoofing }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.exception || data.error || `HTTP ${resp.status}`);
+            return data;
+        }
+
+        async function runChallenge(challenge) {
+            const frames = [];
+            const colors = challenge.colors;
+
+            for (let phase = 0; phase < colors.length; phase += 1) {
+                const { rgb, name } = colors[phase];
+                badge.textContent = `阶段 ${phase + 1}/${colors.length} · ${name}`;
+                setStatus(`正在显示 ${name}，请保持不动…`);
+                setFlash(rgb[0], rgb[1], rgb[2]);
+
+                await sleep(PHASE_HOLD_MS);
+
+                let captured = 0;
+                for (let i = 0; i < challenge.frames_per_phase; i += 1) {
+                    if (video.videoWidth === 0) break;
+                    frames.push({ phase, img: captureFrame() });
+                    captured += 1;
+                    if (i < challenge.frames_per_phase - 1) await sleep(CAPTURE_INTERVAL_MS);
+                }
+                if (captured === 0) throw new Error("摄像头没有输出画面，检测中止。");
+            }
+
+            setFlash(20, 20, 26);
+            return frames;
+        }
+
+        function renderResult(data) {
+            resultEl.style.display = "block";
+            verdictEl.classList.toggle("live", data.is_real === true);
+            verdictText.textContent = data.is_real ? "判定为真人活体" : "判定为非活体";
+
+            const anti = data.antispoofing;
+            antiSpoofEl.style.display = anti ? "flex" : "none";
+            if (anti) {
+                antiSpoofEl.classList.toggle("live", anti.is_real === true);
+                antiSpoofText.textContent =
+                    (anti.is_real ? "FasNet 反欺骗：判定为真人" : "FasNet 反欺骗：判定为非真人") +
+                    `（得分 ${anti.antispoof_score}，${anti.frames_real}/${anti.frames_analyzed} 帧）`;
+            }
+
+            signalsEl.innerHTML = "";
+            for (const [key, label] of Object.entries(SIGNAL_LABELS)) {
+                const value = data.signals[key] ?? 0;
+                const wrapped = document.createElement("div");
+                wrapped.className = "signal";
+                wrapped.innerHTML =
+                    `<div class="signal-head"><span>${label}</span><span>${value.toFixed(3)}</span></div>` +
+                    `<div class="bar"><span style="width:${Math.min(Math.max(value, 0), 1) * 100}%"></span></div>`;
+                signalsEl.appendChild(wrapped);
+            }
+
+            tableBody.innerHTML = "";
+            data.phases.forEach((phase, index) => {
+                const row = document.createElement("tr");
+                const skin = phase.skin_rgb
+                    ? `rgb(${phase.skin_rgb.map((v) => Math.round(v)).join(",")})`
+                    : "—";
+                row.innerHTML =
+                    `<td>${index + 1}</td>` +
+                    `<td><span class="swatch" style="background:rgb(${phase.color.join(",")})"></span>${phase.color_name}</td>` +
+                    `<td>${skin}</td>` +
+                    `<td>${phase.frames_used}/${phase.frames_received}</td>`;
+                tableBody.appendChild(row);
+            });
+
+            rejectNote.textContent = data.reject_reason
+                ? `拒绝原因：${REASONS[data.reject_reason] || data.reject_reason}（综合得分 ${data.score}）`
+                : `综合得分 ${data.score}，用了 ${data.phases_used} 个有效阶段。`;
+        }
+
+        startBtn.addEventListener("click", async () => {
+            startBtn.disabled = true;
+            resultEl.style.display = "none";
+            let stream = null;
+
+            try {
+                setStatus("正在请求摄像头权限…");
+                stream = await openCamera();
+
+                const locked = await lockCameraControls();
+                if (!locked) {
+                    setStatus("警告：浏览器不支持锁定曝光/白平衡，判定可能偏保守。");
+                }
+
+                setStatus("正在获取检测挑战…");
+                const challenge = await fetchChallenge();
+                document.body.classList.add("capturing");
+                const frames = await runChallenge(challenge);
+
+                setStatus("正在分析…");
+                const data = await postVerify(
+                    challenge.challenge,
+                    frames,
+                    antiSpoofCheck.checked
+                );
+                renderResult(data);
+                setStatus(locked ? "" : "检测完成（摄像头未锁定曝光，结果可能偏保守）。");
+            } catch (err) {
+                setStatus(`检测失败：${err.message}`, true);
+            } finally {
+                setFlash(20, 20, 26);
+                document.body.classList.remove("capturing");
+                badge.textContent = "未开始";
+                if (stream) stream.getTracks().forEach((track) => track.stop());
+                video.srcObject = null;
+                startBtn.disabled = false;
+                startBtn.textContent = "重新检测";
+            }
+        });
+    </script>
+</body>
+
+</html>
