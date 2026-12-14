@@ -4,7 +4,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>DeepFace 屏幕变色活体检测</title>
+    <title>DeepFace 活体检测演示</title>
     <style>
         :root {
             color-scheme: dark;
@@ -14,6 +14,7 @@
             --muted: #9a9aa6;
             --ok: #35d07f;
             --bad: #ff5f56;
+            --accent: #3d6dff;
         }
 
         * {
@@ -64,8 +65,42 @@
         .sub {
             color: var(--muted);
             font-size: 13px;
-            margin: 0 0 18px;
+            margin: 0 0 16px;
             line-height: 1.6;
+        }
+
+        a {
+            color: #8fa8ff;
+            text-decoration: none;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
+
+        .modes {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+
+        .modes button {
+            flex: 1;
+            padding: 9px;
+            font-size: 13px;
+            font-weight: 600;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: transparent;
+            color: var(--muted);
+            cursor: pointer;
+            width: auto;
+        }
+
+        .modes button.active {
+            background: rgba(61, 109, 255, 0.16);
+            border-color: var(--accent);
+            color: var(--text);
         }
 
         #preview-wrap {
@@ -97,22 +132,117 @@
             letter-spacing: 0.4px;
         }
 
-        button {
+        /* the prompt a motion challenge shows over the preview */
+        #prompt {
+            position: absolute;
+            inset: 0;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            background: rgba(0, 0, 0, 0.55);
+            text-align: center;
+        }
+
+        #prompt.show {
+            display: flex;
+        }
+
+        #prompt-arrow {
+            font-size: 54px;
+            line-height: 1;
+            color: #fff;
+            text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
+        }
+
+        #prompt-text {
+            font-size: 18px;
+            font-weight: 700;
+        }
+
+        #prompt-progress {
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        /* what the browser measures while the action is still being performed. The bar is a hint,
+           not a verdict: the browser smooths causally, over the frames that have arrived, while
+           the server smooths over the whole window, so the two can differ by about a degree. */
+        #prompt-bar {
+            width: 200px;
+        }
+
+        #prompt-bar>span {
+            transition: width 90ms linear;
+        }
+
+        #prompt-verdict {
+            font-size: 13px;
+            font-weight: 600;
+            min-height: 17px;
+        }
+
+        #prompt-verdict.ok {
+            color: var(--ok);
+        }
+
+        #prompt-verdict.bad {
+            color: var(--bad);
+        }
+
+        .row {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+
+        .row label {
+            font-size: 12px;
+            color: var(--muted);
+            white-space: nowrap;
+        }
+
+        select {
+            flex: 1;
+            padding: 8px;
+            font-size: 13px;
+            border-radius: 8px;
+            border: 1px solid var(--line);
+            background: #17171d;
+            color: var(--text);
+        }
+
+        button.primary {
             width: 100%;
             padding: 13px;
             font-size: 15px;
             font-weight: 600;
             border: 0;
             border-radius: 10px;
-            background: #3d6dff;
+            background: var(--accent);
             color: #fff;
             cursor: pointer;
         }
 
-        button:disabled {
+        button.primary:disabled {
             background: #2c2c36;
             color: var(--muted);
             cursor: not-allowed;
+        }
+
+        button.ghost {
+            width: 100%;
+            padding: 10px;
+            font-size: 13px;
+            font-weight: 600;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: transparent;
+            color: var(--text);
+            cursor: pointer;
+            margin-top: 12px;
         }
 
         #status {
@@ -178,7 +308,7 @@
         .toggle input {
             width: 15px;
             height: 15px;
-            accent-color: #3d6dff;
+            accent-color: var(--accent);
         }
 
         .signal {
@@ -203,7 +333,7 @@
         .bar>span {
             display: block;
             height: 100%;
-            background: #3d6dff;
+            background: var(--accent);
         }
 
         table {
@@ -226,6 +356,21 @@
             font-weight: 600;
         }
 
+        td.pass {
+            color: var(--ok);
+        }
+
+        td.fail {
+            color: var(--bad);
+        }
+
+        /* the second line of a table cell: the numbers a verdict was actually decided by */
+        td .detail {
+            display: block;
+            font-size: 11px;
+            opacity: 0.75;
+        }
+
         .swatch {
             display: inline-block;
             width: 12px;
@@ -245,21 +390,27 @@
             border-top: 1px solid var(--line);
         }
 
-        /* During the challenge the page itself is the light source. Anything bright that is
+        /* During the color challenge the page itself is the light source. Anything bright that is
            not part of the color sequence leaks white light onto the face and weakens the
            signal, so the card goes dark and only the preview stays readable. */
-        body.capturing .card {
+        body.flashing .card {
             background: rgba(0, 0, 0, 0.9);
         }
 
-        body.capturing h1,
-        body.capturing .sub,
-        body.capturing button,
-        body.capturing .toggle,
-        body.capturing #status,
-        body.capturing #result,
-        body.capturing .hint {
+        body.flashing h1,
+        body.flashing .sub,
+        body.flashing .modes,
+        body.flashing button,
+        body.flashing .toggle,
+        body.flashing #status,
+        body.flashing #result,
+        body.flashing .hint {
             display: none;
+        }
+
+        /* the motion challenge needs its prompt on screen, so the card stays lit */
+        body.running #preview-wrap {
+            border-color: var(--accent);
         }
     </style>
 </head>
@@ -269,16 +420,40 @@
 
     <div id="stage">
         <div class="card">
-            <h1>屏幕变色活体检测</h1>
+            <h1>活体检测演示</h1>
             <p class="sub">
-                检测期间整个页面会依次变成红、绿、蓝等颜色。真人脸会被屏幕光照亮，
-                肤色随之变化；照片或手机重放的视频则保持自己的颜色。
-                请正对摄像头、保持光线稳定，检测约需 10 秒。
+                两种方式互为补充：屏幕变色靠肤色跟随屏幕光，抗照片和打印件；面部动作靠真实的头部和五官运动，
+                在强光下屏幕光被冲淡时仍然有效。两者都挡不住一段预先录好的完整演示视频，那是 FasNet 反欺骗的职责。
+            </p>
+
+            <div class="modes">
+                <button id="mode-flash" class="active" type="button">屏幕变色</button>
+                <button id="mode-motion" type="button">面部动作</button>
+            </div>
+
+            <p class="sub">
+                <a href="/antispoof">FasNet 反欺骗单独测试页 →</a>
             </p>
 
             <div id="preview-wrap">
                 <video id="preview" autoplay playsinline muted></video>
                 <div id="phase-badge">未开始</div>
+                <div id="prompt">
+                    <div id="prompt-arrow"></div>
+                    <div id="prompt-text"></div>
+                    <div id="prompt-progress"></div>
+                    <div id="prompt-bar" class="bar" style="display:none"><span style="width:0%"></span></div>
+                    <div id="prompt-verdict"></div>
+                </div>
+            </div>
+
+            <div class="row" id="motion-options" style="display:none">
+                <label for="difficulty">难度</label>
+                <select id="difficulty">
+                    <option value="easy">简单（3 个动作）</option>
+                    <option value="medium" selected>中等（4 个动作）</option>
+                    <option value="hard">严格（5 个动作）</option>
+                </select>
             </div>
 
             <label class="toggle">
@@ -286,7 +461,7 @@
                 同时运行 FasNet 反欺骗模型（独立信号，首次使用需下载模型权重）
             </label>
 
-            <button id="start">开始检测</button>
+            <button class="primary" id="start">开始检测</button>
             <div id="status"></div>
 
             <div id="result">
@@ -308,24 +483,56 @@
                     </thead>
                     <tbody></tbody>
                 </table>
+                <table id="motion-table" style="display:none">
+                    <thead>
+                        <tr>
+                            <th>动作</th>
+                            <th>要求</th>
+                            <th>实测</th>
+                            <th>有效帧</th>
+                            <th>结果</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
                 <p class="note" id="reject-note"></p>
+                <button class="ghost" id="retry" type="button" style="display:none">重做未通过的动作</button>
             </div>
 
-            <p class="note hint">
+            <p class="note hint" id="flash-hint">
                 提示：浏览器若不支持手动锁定曝光和白平衡，摄像头会自动压暗变色光，
                 判定会变保守。检测请在深色房间、屏幕亮度调高下进行。
+            </p>
+            <p class="note hint" id="motion-hint" style="display:none">
+                提示：动作方向以你看到的镜像画面为准；箭头朝右就朝你看到的右边转。
+                请正对摄像头、光线稳定，动作做到位再停。
             </p>
         </div>
     </div>
 
+    <script src="/static/liveness-vision.js"></script>
     <script>
         // the demo page is served from /static/, so the api lives at the origin root
         const API_BASE = window.location.origin;
 
         const PHASE_HOLD_MS = 500;   // let the screen settle and the camera adapt
         const CAPTURE_INTERVAL_MS = 180;
+        // A blink is one to a few frames long, and the server can only judge the frames it is
+        // given, so a blink is sampled faster than every other action. At 180ms a natural blink
+        // often falls between two captures entirely and the action fails for no good reason.
+        const BLINK_CAPTURE_INTERVAL_MS = 70;
         const CAPTURE_WIDTH = 640;
         const JPEG_QUALITY = 0.72;
+        const MOTION_SETTLE_MS = 700;  // time to get into position before capturing
+        // A window that opens on a natural blink or mid-yawn is rejected for not starting at
+        // rest, so the page waits, bounded, for the face to be at rest before the window opens.
+        // The verifier judges a start state against the person's own range rather than against
+        // these numbers, and a window that still opens badly is recaptured; this gate keeps that
+        // to the occasional case.
+        const REST_EYES_OPEN = 0.55;
+        const REST_MOUTH_SHUT = 0.3;
+        const REST_FRAMES = 3;
+        const REST_WAIT_MS = 3000;
 
         const REASONS = {
             not_enough_phases: "有效阶段太少，请正对摄像头重做",
@@ -334,10 +541,40 @@
             low_liveness_score: "活体置信度不足",
         };
 
+        const MOTION_REASONS = {
+            not_enough_frames: "有效帧太少",
+            no_excursion: "没有转到要求的幅度",
+            not_held: "动作太快，没有稳住",
+            did_not_return: "没有回到起始位置",
+            head_tilted: "头部倾斜过多，不算转头或点头",
+            mouth_not_open: "嘴没有张开",
+            mouth_not_shut: "开始检测时嘴就是张开的",
+            mouth_still_open: "嘴还没有合上",
+            not_brief: "没有连续两帧看到眼睛闭合",
+            eyes_held_shut: "眼睛闭太久了，眨一下就好",
+            eyes_not_shut: "眼睛没有闭上",
+            eyes_not_open: "窗口起点或终点眼睛是闭着的",
+            // the three a whole challenge can be rejected for, rather than one action
+            no_motion: "没有检测到任何动作，疑似照片或屏幕重放",
+            action_not_completed: "动作做了但没做到位",
+            low_liveness_score: "活体置信度不足",
+        };
+
         const SIGNAL_LABELS = {
             chroma_agreement: "色度跟随度",
             chroma_swing: "色度变化幅度",
             dominant_agreement: "主色通道吻合度",
+        };
+
+        // The server's signs live in the uploaded frame's image coordinates: a positive yaw
+        // means the nose points toward the left of the uploaded frame, a positive pitch means
+        // the nose is up. The preview is mirrored, which flips the horizontal axis, so a
+        // positive yaw is shown here as an arrow to the right and the words "turn right".
+        const MOTION_PROMPTS = {
+            turn: { 1: { arrow: "→", text: "向右转头" }, "-1": { arrow: "←", text: "向左转头" } },
+            nod: { 1: { arrow: "↑", text: "抬头" }, "-1": { arrow: "↓", text: "低头" } },
+            open_mouth: { 0: { arrow: "○", text: "张大嘴，再合上" } },
+            blink: { 0: { arrow: "−", text: "眨一次眼" } },
         };
 
         const flash = document.getElementById("flash");
@@ -352,13 +589,63 @@
         const antiSpoofText = document.getElementById("antispoof-text");
         const antiSpoofCheck = document.getElementById("anti-spoofing");
         const signalsEl = document.getElementById("signals");
-        const tableBody = document.querySelector("#phase-table tbody");
+        const phaseTable = document.getElementById("phase-table");
+        const phaseTableBody = document.querySelector("#phase-table tbody");
+        const motionTable = document.getElementById("motion-table");
+        const motionTableBody = document.querySelector("#motion-table tbody");
         const rejectNote = document.getElementById("reject-note");
+        const retryBtn = document.getElementById("retry");
+        const promptEl = document.getElementById("prompt");
+        const promptArrow = document.getElementById("prompt-arrow");
+        const promptText = document.getElementById("prompt-text");
+        const promptProgress = document.getElementById("prompt-progress");
+        const promptBar = document.getElementById("prompt-bar");
+        const promptBarFill = promptBar.firstElementChild;
+        const promptVerdict = document.getElementById("prompt-verdict");
+        const modeFlashBtn = document.getElementById("mode-flash");
+        const modeMotionBtn = document.getElementById("mode-motion");
+        const motionOptions = document.getElementById("motion-options");
+        const difficultySelect = document.getElementById("difficulty");
+        const flashHint = document.getElementById("flash-hint");
+        const motionHint = document.getElementById("motion-hint");
 
         const canvas = document.createElement("canvas");
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        // the challenge and its frames live here so a retry can append to the same action
+        const state = {
+            mode: "flash",
+            challenge: null,
+            frames: [],
+            stream: null,
+            locked: false,
+            tracker: null,
+            trackerTried: false,
+        };
+
+        const MOTION_HINT_TEXT = motionHint.textContent;
+
+        // The tracker is built once and kept, so a retry does not pay for the wasm download and
+        // start up again. When it cannot be built the page still captures and verifies exactly as
+        // it did before, it just has no live numbers to show, so a failure here degrades the
+        // hints rather than the check.
+        async function startTracker() {
+            // tried rather than tracker, so a failed load is not attempted again on every retry:
+            // each attempt walks every mirror before giving up, which is a long freeze
+            if (state.trackerTried || !window.LivenessVision) return state.tracker;
+            state.trackerTried = true;
+            try {
+                state.tracker = await window.LivenessVision.createTracker();
+            } catch (err) {
+                state.tracker = null;
+                motionHint.textContent =
+                    `${MOTION_HINT_TEXT} 实时提示不可用（${err.message}），动作只在最后统一判定。`;
+                console.warn("The face landmarker could not be loaded:", err);
+            }
+            return state.tracker;
+        }
 
         function setStatus(text, isError) {
             statusEl.textContent = text || "";
@@ -369,11 +656,29 @@
             flash.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
         }
 
+        function setMode(mode) {
+            state.mode = mode;
+            modeFlashBtn.classList.toggle("active", mode === "flash");
+            modeMotionBtn.classList.toggle("active", mode === "motion");
+            motionOptions.style.display = mode === "motion" ? "flex" : "none";
+            flashHint.style.display = mode === "flash" ? "block" : "none";
+            motionHint.style.display = mode === "motion" ? "block" : "none";
+            resultEl.style.display = "none";
+            setFlash(20, 20, 26);
+            badge.textContent = "未开始";
+            startBtn.textContent = "开始检测";
+        }
+
+        modeFlashBtn.addEventListener("click", () => setMode("flash"));
+        modeMotionBtn.addEventListener("click", () => setMode("motion"));
+
         async function openCamera() {
+            if (state.stream) return state.stream;
             const stream = await navigator.mediaDevices.getUserMedia({
                 video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
                 audio: false,
             });
+            state.stream = stream;
             video.srcObject = stream;
             await video.play();
             await new Promise((resolve) => {
@@ -383,11 +688,11 @@
             return stream;
         }
 
-        // Auto exposure and white balance fight the challenge: they neutralize exactly the
-        // color shift the algorithm measures. Manual mode is best effort, Chrome and Safari
-        // on macOS support it, Firefox does not.
+        // Auto exposure and white balance fight the color challenge: they neutralize exactly
+        // the color shift the algorithm measures. Manual mode is best effort, Chrome and
+        // Safari on macOS support it, Firefox does not.
         async function lockCameraControls() {
-            const track = video.srcObject.getVideoTracks()[0];
+            const track = state.stream.getVideoTracks()[0];
             if (!track || typeof track.applyConstraints !== "function") return false;
             try {
                 await track.applyConstraints({
@@ -406,6 +711,8 @@
             }
         }
 
+        // The preview is mirrored for the user, but what gets uploaded must not be: the
+        // server's signs are defined on the uploaded frame, so it captures the raw track.
         function captureFrame() {
             const scale = Math.min(1, CAPTURE_WIDTH / video.videoWidth);
             canvas.width = Math.round(video.videoWidth * scale);
@@ -415,54 +722,233 @@
         }
 
         async function fetchChallenge() {
+            const body =
+                state.mode === "motion"
+                    ? { kind: "motion", difficulty: difficultySelect.value }
+                    : {};
             const resp = await fetch(`${API_BASE}/liveness/challenge`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({}),
+                body: JSON.stringify(body),
             });
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.exception || data.error || `HTTP ${resp.status}`);
             return data;
         }
 
-        async function postVerify(challenge, frames, antiSpoofing) {
+        async function postVerify() {
             const resp = await fetch(`${API_BASE}/liveness/verify`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ challenge, frames, anti_spoofing: antiSpoofing }),
+                body: JSON.stringify({
+                    challenge: state.challenge.challenge,
+                    frames: state.frames,
+                    anti_spoofing: antiSpoofCheck.checked,
+                }),
             });
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.exception || data.error || `HTTP ${resp.status}`);
             return data;
         }
 
-        async function runChallenge(challenge) {
-            const frames = [];
-            const colors = challenge.colors;
-
-            for (let phase = 0; phase < colors.length; phase += 1) {
-                const { rgb, name } = colors[phase];
-                badge.textContent = `阶段 ${phase + 1}/${colors.length} · ${name}`;
-                setStatus(`正在显示 ${name}，请保持不动…`);
-                setFlash(rgb[0], rgb[1], rgb[2]);
-
-                await sleep(PHASE_HOLD_MS);
-
-                let captured = 0;
-                for (let i = 0; i < challenge.frames_per_phase; i += 1) {
-                    if (video.videoWidth === 0) break;
-                    frames.push({ phase, img: captureFrame() });
-                    captured += 1;
-                    if (i < challenge.frames_per_phase - 1) await sleep(CAPTURE_INTERVAL_MS);
-                }
-                if (captured === 0) throw new Error("摄像头没有输出画面，检测中止。");
-            }
-
-            setFlash(20, 20, 26);
-            return frames;
+        function showPrompt(item) {
+            const prompt = MOTION_PROMPTS[item.action][String(item.sign)] || MOTION_PROMPTS[item.action][0];
+            promptArrow.textContent = prompt.arrow;
+            promptText.textContent = prompt.text;
+            promptProgress.textContent = "";
+            setVerdict("", null);
+            promptBar.style.display = "none";
+            promptBarFill.style.width = "0%";
+            promptEl.classList.add("show");
         }
 
-        function renderResult(data) {
+        function setVerdict(text, ok) {
+            promptVerdict.textContent = text || "";
+            promptVerdict.className = ok === null ? "" : ok ? "ok" : "bad";
+        }
+
+        function hidePrompt() {
+            promptEl.classList.remove("show");
+        }
+
+        async function postProgress(item, frames) {
+            const resp = await fetch(`${API_BASE}/liveness/progress`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    challenge: state.challenge.challenge,
+                    action: item.index,
+                    frames: frames,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.exception || data.error || `HTTP ${resp.status}`);
+            return data;
+        }
+
+        // Wait, bounded, for the face to be at rest before the window opens. A blink window that
+        // starts on a natural blink, or a mouth window that starts mid-yawn, is rejected by the
+        // server for not beginning at rest, and the performer did nothing wrong: the window
+        // simply opened at the wrong moment. Waiting here puts the start of the upload where the
+        // action starts. Without the tracker there is nothing to watch, so the window opens on
+        // schedule and the server judges what it gets.
+        async function waitForRest(monitor, item) {
+            const atRest =
+                item.action === "blink"
+                    ? (pose) => pose.eye_open >= REST_EYES_OPEN
+                    : item.action === "open_mouth"
+                      ? (pose) => pose.jaw_open <= REST_MOUTH_SHUT
+                      : null;
+            if (!atRest) return;
+
+            const deadline = Date.now() + REST_WAIT_MS;
+            let streak = 0;
+            while (Date.now() < deadline) {
+                const pose = state.tracker.detect(video);
+                streak = pose && atRest(pose) ? streak + 1 : 0;
+                if (streak >= REST_FRAMES) return;
+                await sleep(50);
+            }
+        }
+
+        // A failed action is redone on the spot while the camera is still on the performer, up
+        // to the cap: a pre-recorded or printed spoof fails every attempt identically, so
+        // retrying tests liveness rather than weakening it, and a window that opened on a blink
+        // or a yawn is fixed by opening a fresh one instead of carrying a doomed series to the
+        // final verdict. Each retry is announced with what the server saw wrong.
+        async function captureAction(item, count) {
+            for (let attempt = 0; ; attempt += 1) {
+                const report = await captureWindow(item, count);
+                if (!report) return;
+                if (report.passed || !window.LivenessVision.shouldRetryAction(report, attempt)) {
+                    setVerdict(
+                        report.passed
+                            ? "服务器判定：通过"
+                            : `服务器判定：${MOTION_REASONS[report.reason] || report.reason}`,
+                        report.passed
+                    );
+                    return;
+                }
+                setVerdict(
+                    `服务器判定：${MOTION_REASONS[report.reason] || report.reason}，` +
+                        `重试 ${attempt + 1}/${window.LivenessVision.MAX_ACTION_RETRIES}`,
+                    null
+                );
+                setStatus("这个动作没做到位，正在重试…");
+                await sleep(MOTION_SETTLE_MS);
+            }
+        }
+
+        async function captureWindow(item, count) {
+            state.frames = window.LivenessVision.replaceActionFrames(state.frames, item.index);
+            // The monitor is fed exactly the frames that are about to be uploaded, so the numbers
+            // on screen come from the same series the server will judge rather than from a denser
+            // one that could show a pass the server then turns down.
+            const monitor = state.tracker
+                ? window.LivenessVision.createActionMonitor(item, state.challenge.min_hold_frames)
+                : null;
+            if (monitor) promptBar.style.display = "block";
+            await waitForRest(monitor, item);
+
+            const interval =
+                item.action === "blink" ? BLINK_CAPTURE_INTERVAL_MS : CAPTURE_INTERVAL_MS;
+            const uploaded = [];
+            let capturedCount = 0;
+
+            // Capture until the action is actually done, not for a fixed count. The peak of a
+            // motion does not land where a fixed window expects it: a slow performer is still
+            // moving when the window ends, a quick one finishes inside the settle. Without the
+            // tracker there is nothing to watch, so the old fixed count is the whole rule.
+            const cap = monitor ? window.LivenessVision.MAX_WINDOW_FRAMES : count;
+
+            while (capturedCount < cap && (!monitor || !monitor.complete())) {
+                if (video.videoWidth === 0) break;
+                const img = captureFrame();
+                state.frames.push({ action: item.index, img });
+                uploaded.push({ action: item.index, img });
+                capturedCount += 1;
+
+                if (!monitor) {
+                    promptProgress.textContent = `${capturedCount} / ${count} 帧`;
+                } else {
+                    const pose = state.tracker.detect(video);
+                    if (pose) monitor.push(pose);
+                    const live = monitor.state();
+                    promptProgress.textContent = `${live.label} · ${capturedCount} 帧`;
+                    promptBarFill.style.width = `${Math.round(live.fraction * 100)}%`;
+                    setVerdict(live.note, null);
+                }
+
+                if (monitor && monitor.complete()) break;
+                await sleep(interval);
+            }
+
+            if (!capturedCount) throw new Error("摄像头没有输出画面，检测中止。");
+
+            // Asking the server about this action straight away is the point of the whole thing:
+            // a performer who missed the mark finds out while there is still time to redo it,
+            // and a window that opened at a bad moment is recaptured on the spot. The final
+            // verify still judges every frame on its own, so this cannot buy a pass.
+            try {
+                return await postProgress(item, uploaded);
+            } catch (err) {
+                console.warn("The progress report for this action failed:", err);
+                return null;
+            }
+        }
+
+        async function runMotionChallenge() {
+            const challenge = await fetchChallenge();
+            state.challenge = challenge;
+            state.frames = [];
+            document.body.classList.add("running");
+            try {
+                setStatus("正在加载人脸追踪模型…");
+                await startTracker();
+                for (const item of challenge.actions) {
+                    showPrompt(item);
+                    badge.textContent = `动作 ${item.index + 1}/${challenge.actions.length}`;
+                    setStatus(`请${MOTION_PROMPTS[item.action][String(item.sign)].text}…`);
+                    await sleep(MOTION_SETTLE_MS);
+                    await captureAction(item, challenge.frames_per_action);
+                }
+            } finally {
+                hidePrompt();
+                document.body.classList.remove("running");
+            }
+        }
+
+        async function runFlashChallenge() {
+            const challenge = await fetchChallenge();
+            state.challenge = challenge;
+            state.frames = [];
+            document.body.classList.add("flashing");
+            try {
+                const colors = challenge.colors;
+                for (let phase = 0; phase < colors.length; phase += 1) {
+                    const { rgb, name } = colors[phase];
+                    badge.textContent = `阶段 ${phase + 1}/${colors.length} · ${name}`;
+                    setStatus(`正在显示 ${name}，请保持不动…`);
+                    setFlash(rgb[0], rgb[1], rgb[2]);
+
+                    await sleep(PHASE_HOLD_MS);
+
+                    let captured = 0;
+                    for (let i = 0; i < challenge.frames_per_phase; i += 1) {
+                        if (video.videoWidth === 0) break;
+                        state.frames.push({ phase, img: captureFrame() });
+                        captured += 1;
+                        if (i < challenge.frames_per_phase - 1) await sleep(CAPTURE_INTERVAL_MS);
+                    }
+                    if (captured === 0) throw new Error("摄像头没有输出画面，检测中止。");
+                }
+            } finally {
+                setFlash(20, 20, 26);
+                document.body.classList.remove("flashing");
+            }
+        }
+
+        function renderVerdict(data) {
             resultEl.style.display = "block";
             verdictEl.classList.toggle("live", data.is_real === true);
             verdictText.textContent = data.is_real ? "判定为真人活体" : "判定为非活体";
@@ -475,6 +961,12 @@
                     (anti.is_real ? "FasNet 反欺骗：判定为真人" : "FasNet 反欺骗：判定为非真人") +
                     `（得分 ${anti.antispoof_score}，${anti.frames_real}/${anti.frames_analyzed} 帧）`;
             }
+        }
+
+        function renderFlashDetails(data) {
+            phaseTable.style.display = "table";
+            motionTable.style.display = "none";
+            retryBtn.style.display = "none";
 
             signalsEl.innerHTML = "";
             for (const [key, label] of Object.entries(SIGNAL_LABELS)) {
@@ -487,7 +979,7 @@
                 signalsEl.appendChild(wrapped);
             }
 
-            tableBody.innerHTML = "";
+            phaseTableBody.innerHTML = "";
             data.phases.forEach((phase, index) => {
                 const row = document.createElement("tr");
                 const skin = phase.skin_rgb
@@ -498,7 +990,7 @@
                     `<td><span class="swatch" style="background:rgb(${phase.color.join(",")})"></span>${phase.color_name}</td>` +
                     `<td>${skin}</td>` +
                     `<td>${phase.frames_used}/${phase.frames_received}</td>`;
-                tableBody.appendChild(row);
+                phaseTableBody.appendChild(row);
             });
 
             rejectNote.textContent = data.reject_reason
@@ -506,43 +998,130 @@
                 : `综合得分 ${data.score}，用了 ${data.phases_used} 个有效阶段。`;
         }
 
+        function motionRequirement(item) {
+            const unit = item.action === "turn" || item.action === "nod" ? "°" : "";
+            if (item.action === "open_mouth") return `张开 ≥ ${Math.round(item.magnitude * 100)}%`;
+            if (item.action === "blink") return `双眼闭合至 ≤ ${Math.round(item.magnitude * 100)}%`;
+            return `偏转 ≥ ${item.magnitude}${unit}`;
+        }
+
+        function motionMeasured(item) {
+            const signed = item.action === "turn" || item.action === "nod";
+            let measured;
+            if (item.action === "open_mouth") measured = `张开 ${Math.round(item.peak * 100)}%`;
+            else if (item.action === "blink") measured = `闭合至 ${Math.round(item.peak * 100)}%`;
+            else measured = `偏转 ${item.peak}°`;
+
+            // the two numbers a failure is decided by, so a row explains itself instead of
+            // leaving the reader to guess which rule fired
+            const detail = [`保持 ${item.hold_frames} 帧`];
+            if (signed) detail.push(`回位差 ${item.residual}°`);
+            return `${measured}<span class="detail">${detail.join(" · ")}</span>`;
+        }
+
+        function renderMotionDetails(data) {
+            phaseTable.style.display = "none";
+            motionTable.style.display = "table";
+            signalsEl.innerHTML = "";
+
+            motionTableBody.innerHTML = "";
+            data.actions.forEach((item) => {
+                const prompt = MOTION_PROMPTS[item.action][String(item.sign)] || MOTION_PROMPTS[item.action][0];
+                const row = document.createElement("tr");
+                row.innerHTML =
+                    `<td>${prompt.text}</td>` +
+                    `<td>${motionRequirement(item)}</td>` +
+                    `<td>${motionMeasured(item)}</td>` +
+                    `<td>${item.frames_used}/${item.frames_received}</td>` +
+                    (item.passed
+                        ? '<td class="pass">通过</td>'
+                        : `<td class="fail">未通过（${MOTION_REASONS[item.reason] || item.reason}）</td>`);
+                motionTableBody.appendChild(row);
+            });
+
+            const failed = data.failed_actions || [];
+            retryBtn.style.display = failed.length && !data.is_real ? "block" : "none";
+            rejectNote.textContent = data.reject_reason
+                ? `拒绝原因：${MOTION_REASONS[data.reject_reason] || data.reject_reason}，` +
+                  `通过 ${data.actions_used}/${data.actions_requested} 个动作（综合得分 ${data.score}）`
+                : `综合得分 ${data.score}，${data.actions_used} 个动作全部通过。`;
+        }
+
+        // A retry appends frames to the action that failed and re-verifies the whole set: the
+        // server judges each action over every frame it was given, so a longer series for one
+        // action can turn a failed one into a passed one without a new challenge.
+        async function retryFailedActions() {
+            const failed = ((state.lastResult || {}).failed_actions || []).map((item) => item.index);
+            if (!failed.length) return;
+            retryBtn.style.display = "none";
+            setStatus("正在重做未通过的动作…");
+            await openCamera();
+            document.body.classList.add("running");
+            try {
+                for (const index of failed) {
+                    const item = state.challenge.actions[index];
+                    showPrompt(item);
+                    await sleep(MOTION_SETTLE_MS);
+                    await captureAction(item, state.challenge.frames_per_action);
+                }
+            } finally {
+                hidePrompt();
+                document.body.classList.remove("running");
+            }
+            await verify();
+        }
+
+        async function verify() {
+            setStatus("正在分析…");
+            const data = await postVerify();
+            state.lastResult = data;
+            renderVerdict(data);
+            if (state.mode === "motion") renderMotionDetails(data);
+            else renderFlashDetails(data);
+            if (data.is_real && !state.locked) {
+                setStatus("检测完成（摄像头未锁定曝光，结果可能偏保守）。");
+            } else if (!data.is_real) {
+                setStatus("");
+            }
+        }
+
+        retryBtn.addEventListener("click", () => {
+            retryFailedActions().catch((err) => setStatus(`重试失败：${err.message}`, true));
+        });
+
         startBtn.addEventListener("click", async () => {
             startBtn.disabled = true;
             resultEl.style.display = "none";
-            let stream = null;
 
             try {
                 setStatus("正在请求摄像头权限…");
-                stream = await openCamera();
-
-                const locked = await lockCameraControls();
-                if (!locked) {
-                    setStatus("警告：浏览器不支持锁定曝光/白平衡，判定可能偏保守。");
+                await openCamera();
+                state.locked = await lockCameraControls();
+                if (!state.locked) {
+                    setStatus("警告：浏览器不支持锁定曝光/白平衡，变色判定可能偏保守。");
                 }
 
-                setStatus("正在获取检测挑战…");
-                const challenge = await fetchChallenge();
-                document.body.classList.add("capturing");
-                const frames = await runChallenge(challenge);
+                if (state.mode === "motion") await runMotionChallenge();
+                else await runFlashChallenge();
 
-                setStatus("正在分析…");
-                const data = await postVerify(
-                    challenge.challenge,
-                    frames,
-                    antiSpoofCheck.checked
-                );
-                renderResult(data);
-                setStatus(locked ? "" : "检测完成（摄像头未锁定曝光，结果可能偏保守）。");
+                await verify();
             } catch (err) {
                 setStatus(`检测失败：${err.message}`, true);
             } finally {
                 setFlash(20, 20, 26);
-                document.body.classList.remove("capturing");
+                document.body.classList.remove("flashing", "running");
+                hidePrompt();
                 badge.textContent = "未开始";
-                if (stream) stream.getTracks().forEach((track) => track.stop());
-                video.srcObject = null;
                 startBtn.disabled = false;
                 startBtn.textContent = "重新检测";
+                // the camera indicator must not stay lit once the check is over; a retry
+                // re-opens it, which needs no new permission on an origin already granted
+                if (state.stream) {
+                    state.stream.getTracks().forEach((track) => track.stop());
+                    state.stream = null;
+                    video.srcObject = null;
+                }
+                state.lastResult = null;
             }
         });
     </script>

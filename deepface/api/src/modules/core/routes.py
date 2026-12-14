@@ -1,8 +1,9 @@
 # built-in dependencies
+import os
 from typing import Union, cast, Any, Tuple, Dict
 
 # 3rd party dependencies
-from flask import Blueprint, redirect, request, url_for
+from flask import Blueprint, redirect, request, send_file, url_for
 from numpy.typing import NDArray
 
 # project dependencies
@@ -10,8 +11,10 @@ from deepface import __version__
 from deepface.api.src.modules.core import service
 from deepface.api.src.dependencies.variables import Variables
 from deepface.api.src.dependencies.container import Container
-from deepface.commons import image_utils
+from deepface.commons import folder_utils, image_utils
 from deepface.commons.logger import Logger
+from deepface.models.pose.MediaPipeFaceLandmarker import FACE_LANDMARKER_FILE
+from deepface.modules import liveness, motion
 
 logger = Logger()
 
@@ -335,8 +338,30 @@ def build_index() -> Tuple[Dict[str, Any], int]:
 
 @blueprint.route("/liveness")  # type: ignore[misc]
 def liveness_demo() -> Any:
-    """Serve the demo page that runs a screen color liveness challenge in the browser."""
+    """Serve the demo page that runs both liveness challenges in the browser."""
     return redirect(url_for("static", filename="liveness.html"))
+
+
+@blueprint.route("/liveness/face_landmarker.task")  # type: ignore[misc]
+def liveness_model() -> Any:
+    """
+    Serve the landmarker weights the demo page's browser side tracker loads.
+
+    The api already holds them for its own pose measurement, so the demo does not depend on an
+    external host for a file it has. A client that gets a 404 falls back to the publisher's url.
+    """
+    weights = os.path.join(
+        folder_utils.get_deepface_home(), ".deepface/weights", FACE_LANDMARKER_FILE
+    )
+    if not os.path.isfile(weights):
+        return {"error": "The face landmarker weights have not been downloaded yet."}, 404
+    return send_file(weights)
+
+
+@blueprint.route("/antispoof")  # type: ignore[misc]
+def antispoof_demo() -> Any:
+    """Serve the demo page that runs the passive fasnet verdict on its own."""
+    return redirect(url_for("static", filename="antispoof.html"))
 
 
 @blueprint.route("/liveness/challenge", methods=["POST"])  # type: ignore[misc]
@@ -352,11 +377,65 @@ def liveness_challenge() -> Tuple[Dict[str, Any], int]:
     except ValueError as err:
         return {"exception": str(err)}, 400
 
+    frames_per_phase = input_args.get("frames_per_phase")
     return service.liveness_challenge(
         secret=variables.liveness_secret,
         ttl_seconds=variables.liveness_challenge_ttl,
+        kind=str(input_args.get("kind", liveness.CHALLENGE_KIND)),
         num_phases=int(input_args.get("num_phases", 6)),
-        frames_per_phase=int(input_args.get("frames_per_phase", 5)),
+        frames_per_phase=int(frames_per_phase) if frames_per_phase else None,
+        difficulty=str(input_args.get("difficulty", motion.DEFAULT_DIFFICULTY)),
+    )
+
+
+@blueprint.route("/liveness/progress", methods=["POST"])  # type: ignore[misc]
+def liveness_progress() -> Tuple[Dict[str, Any], int]:
+    # load injected variables and container
+    variables: Variables = blueprint.variables  # type: ignore[attr-defined]
+    container: Container = blueprint.container  # type: ignore[attr-defined]
+    if not container.auth_service.validate(request.headers):
+        return {"message": "Invalid or missing authentication token"}, 401
+
+    # the frames are base64 data urls, which only fits a json body
+    if not request.is_json:
+        return {"exception": "Liveness progress expects a json body."}, 400
+
+    input_args = request.get_json()
+    if not isinstance(input_args, dict):
+        return {"exception": "Expected a JSON object with named options"}, 400
+
+    try:
+        action_index = int(input_args.get("action"))
+    except (TypeError, ValueError):
+        return {"exception": "Expected an integer 'action' index for this challenge."}, 400
+
+    return service.liveness_progress(
+        secret=variables.liveness_secret,
+        token=cast(str, input_args.get("challenge")),
+        action_index=action_index,
+        frames=input_args.get("frames", []),
+    )
+
+
+@blueprint.route("/liveness/antispoof", methods=["POST"])  # type: ignore[misc]
+def liveness_antispoof() -> Tuple[Dict[str, Any], int]:
+    # load injected container
+    container: Container = blueprint.container  # type: ignore[attr-defined]
+    if not container.auth_service.validate(request.headers):
+        return {"message": "Invalid or missing authentication token"}, 401
+
+    # the frames are base64 data urls, which only fits a json body
+    if not request.is_json:
+        return {"exception": "Liveness anti spoofing expects a json body."}, 400
+
+    input_args = request.get_json()
+    if not isinstance(input_args, dict):
+        return {"exception": "Expected a JSON object with named options"}, 400
+
+    return service.liveness_antispoofing(
+        frames=input_args.get("frames", []),
+        detector_backend=input_args.get("detector_backend", "opencv"),
+        max_frames=int(input_args.get("max_frames", liveness.DEFAULT_ANTISPOOF_FRAMES)),
     )
 
 

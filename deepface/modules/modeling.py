@@ -33,6 +33,7 @@ class AvailableModels(TypedDict):
     spoofing: Dict[str, ModelSources]
     facial_attribute: Dict[str, ModelSources]
     face_detector: Dict[str, ModelSources]
+    face_pose: Dict[str, ModelSources]
 
 
 AVAILABLE_MODELS: Final[AvailableModels] = {
@@ -174,6 +175,12 @@ AVAILABLE_MODELS: Final[AvailableModels] = {
         "fastmtcnn": {ANY: "deepface.models.face_detection.pytorch.MtCnn.MtCnnClient"},
         "centerface": {ANY: "deepface.models.face_detection.onnx.CenterFace.CenterFaceClient"},
     },
+    # head pose and expression measurement for motion liveness. It runs on mediapipe's Tasks
+    # API, which needs mediapipe 1.x - the same install that takes away the legacy Solutions
+    # API the mediapipe face detector above is built on, so the two cannot be used together
+    "face_pose": {
+        "MediaPipe": {ANY: "deepface.models.pose.MediaPipeFaceLandmarker.FaceLandmarkerClient"},
+    },
 }
 
 # model names kept for backward compatibility, and the warning shown when they are used
@@ -194,7 +201,7 @@ def get_model_class(task: str, model_name: str) -> type:
     Find the class implementing a model for the backend engine in use, importing its
     module only when it is asked for
     Args:
-        task (str): facial_recognition, facial_attribute, face_detector or spoofing
+        task (str): facial_recognition, facial_attribute, face_detector, spoofing or face_pose
         model_name (str): model identifier
     Returns:
         model_class (type): class of the model, not an instance of it
@@ -230,7 +237,7 @@ def build_model(task: str, model_name: str) -> Any:
     """
     This function loads a pre-trained models as singletonish way
     Parameters:
-        task (str): facial_recognition, facial_attribute, face_detector, spoofing
+        task (str): facial_recognition, facial_attribute, face_detector, spoofing, face_pose
         model_name (str): model identifier
             - VGG-Face, Facenet, Facenet512, OpenFace, DeepFace, DeepID, Dlib,
                 ArcFace, SFace and GhostFaceNet for face recognition
@@ -238,6 +245,7 @@ def build_model(task: str, model_name: str) -> Any:
             - opencv, mtcnn, ssd, dlib, retinaface, mediapipe, yolov8, 'yolov11n',
                 'yolov11s', 'yolov11m', yunet or centerface for face detectors
             - Fasnet for spoofing
+            - MediaPipe for head pose and expression measurement
     Returns:
             built model class
     """

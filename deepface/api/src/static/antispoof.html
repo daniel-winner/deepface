@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DeepFace FasNet 反欺骗测试</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --panel: rgba(18, 18, 22, 0.92);
+            --line: rgba(255, 255, 255, 0.14);
+            --text: #f2f2f5;
+            --muted: #9a9aa6;
+            --ok: #35d07f;
+            --bad: #ff5f56;
+            --accent: #3d6dff;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: #0b0b0f;
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+        }
+
+        a {
+            color: #8fa8ff;
+            text-decoration: none;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
+
+        #stage {
+            width: min(560px, 100%);
+        }
+
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 16px;
+            padding: 22px;
+            backdrop-filter: blur(12px);
+        }
+
+        h1 {
+            font-size: 19px;
+            margin: 0 0 4px;
+        }
+
+        .sub {
+            color: var(--muted);
+            font-size: 13px;
+            margin: 0 0 14px;
+            line-height: 1.6;
+        }
+
+        #preview-wrap {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 4 / 3;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #000;
+            border: 1px solid var(--line);
+            margin-bottom: 14px;
+        }
+
+        #preview {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+
+        #badge {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(0, 0, 0, 0.6);
+            font-size: 12px;
+        }
+
+        button {
+            font: inherit;
+            border-radius: 10px;
+            cursor: pointer;
+        }
+
+        button.primary {
+            width: 100%;
+            padding: 11px;
+            font-size: 14px;
+            font-weight: 700;
+            border: 1px solid var(--accent);
+            background: var(--accent);
+            color: #fff;
+        }
+
+        button.primary:disabled {
+            opacity: 0.5;
+            cursor: default;
+        }
+
+        button.ghost {
+            padding: 9px 14px;
+            font-size: 13px;
+            border: 1px solid var(--line);
+            background: transparent;
+            color: var(--text);
+        }
+
+        .file-row {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin: 12px 0;
+        }
+
+        .file-row input[type="file"] {
+            flex: 1;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        #status {
+            min-height: 20px;
+            font-size: 13px;
+            color: var(--muted);
+            margin-bottom: 10px;
+            white-space: pre-wrap;
+        }
+
+        #status.bad {
+            color: var(--bad);
+        }
+
+        .verdict {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 16px;
+            font-weight: 700;
+            margin-bottom: 6px;
+        }
+
+        .verdict .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: var(--bad);
+            flex: none;
+        }
+
+        .verdict.live {
+            color: var(--ok);
+        }
+
+        .verdict.live .dot {
+            background: var(--ok);
+        }
+
+        .frame-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 6px 0;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .frame-row .bar {
+            flex: 1;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 999px;
+            overflow: hidden;
+        }
+
+        .frame-row .bar span {
+            display: block;
+            height: 100%;
+            background: var(--bad);
+        }
+
+        .frame-row.real .bar span {
+            background: var(--ok);
+        }
+
+        .frame-row .tag {
+            width: 64px;
+            text-align: right;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="stage">
+        <div class="card">
+            <h1>FasNet 反欺骗 · 独立测试</h1>
+            <p class="sub">
+                FasNet 是被动信号：只看这张脸在自身光照下是否自然，不要求任何动作。所以真人录播、
+                高还原的屏幕重放在它眼里可以是"真人"——这正是它和动作、色序活体的分工：后两者要求
+                照片做不到的事，它判断脸本身像不像真的。模型在服务端运行，页面只负责送帧。
+            </p>
+            <p class="sub"><a href="/liveness">← 返回动作 / 色序活体检测页</a></p>
+
+            <div id="preview-wrap">
+                <video id="preview" autoplay playsinline muted></video>
+                <div id="badge">未开始</div>
+            </div>
+
+            <button class="primary" id="burst" type="button">跑一次检测（抓 12 帧）</button>
+
+            <div class="file-row">
+                <input type="file" id="file" accept="image/*,video/*" />
+                <button class="ghost" id="analyze-file" type="button">分析这个文件</button>
+            </div>
+            <p class="sub">
+                图片按 1 帧送，视频沿时间线均匀取 12 帧。把打印的照片或手机上的重放对着摄像头跑一次，
+                看 FasNet 怎么判，再和活体检测页的结果对照。
+            </p>
+
+            <div id="status"></div>
+
+            <div id="result" style="display:none">
+                <div class="verdict" id="verdict">
+                    <span class="dot"></span><span id="verdict-text"></span>
+                </div>
+                <div class="sub" id="summary"></div>
+                <div id="frames"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = window.location.origin;
+        const CAPTURE_WIDTH = 640;
+        const JPEG_QUALITY = 0.72;
+        const BURST_FRAMES = 12;
+        const BURST_INTERVAL_MS = 200;
+        const VIDEO_SAMPLES = 12;
+        // FasNet scores a handful of frames and votes on them; asking for more than a few from a
+        // burst only makes the run slower without adding signal the majority vote would use
+        const MAX_SCORED_FRAMES = 6;
+
+        const video = document.getElementById("preview");
+        const badge = document.getElementById("badge");
+        const statusEl = document.getElementById("status");
+        const resultEl = document.getElementById("result");
+        const verdictEl = document.getElementById("verdict");
+        const verdictText = document.getElementById("verdict-text");
+        const summaryEl = document.getElementById("summary");
+        const framesEl = document.getElementById("frames");
+        const burstBtn = document.getElementById("burst");
+        const fileInput = document.getElementById("file");
+        const fileBtn = document.getElementById("analyze-file");
+
+        let stream = null;
+        let busy = false;
+
+        function sleep(ms) {
+            return new Promise((resolve) => setTimeout(resolve, ms));
+        }
+
+        function setStatus(text, bad) {
+            statusEl.textContent = text || "";
+            statusEl.classList.toggle("bad", Boolean(bad));
+        }
+
+        async function openCamera() {
+            if (stream) return;
+            stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { ideal: 1280 }, height: { ideal: 960 } },
+            });
+            video.srcObject = stream;
+            await video.play();
+        }
+
+        function drawTo(source) {
+            const canvas = document.createElement("canvas");
+            canvas.width = CAPTURE_WIDTH;
+            canvas.height = Math.round(
+                (CAPTURE_WIDTH * (source.videoHeight || 3)) / (source.videoWidth || 4)
+            );
+            canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL("image/jpeg", JPEG_QUALITY);
+        }
+
+        function readAsDataURL(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        // sample a video evenly across its timeline, one frame per stop, through a canvas
+        async function sampleVideo(file) {
+            const url = URL.createObjectURL(file);
+            const el = document.createElement("video");
+            el.muted = true;
+            el.src = url;
+            await new Promise((resolve, reject) => {
+                el.onloadedmetadata = resolve;
+                el.onerror = () => reject(new Error("这个视频解不开"));
+            });
+
+            const count = Math.min(VIDEO_SAMPLES, Math.max(1, Math.floor(el.duration * 2)));
+            const frames = [];
+            for (let i = 0; i < count; i += 1) {
+                el.currentTime = count === 1 ? 0 : (i / (count - 1)) * el.duration * 0.98;
+                await new Promise((resolve) => {
+                    el.onseeked = resolve;
+                });
+                frames.push(drawTo(el));
+            }
+            URL.revokeObjectURL(url);
+            return frames;
+        }
+
+        async function postFrames(frames) {
+            const resp = await fetch(`${API_BASE}/liveness/antispoof`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    frames: frames,
+                    max_frames: Math.min(MAX_SCORED_FRAMES, frames.length),
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.exception || data.error || `HTTP ${resp.status}`);
+            return data;
+        }
+
+        function render(data) {
+            resultEl.style.display = "block";
+            verdictEl.classList.toggle("live", data.is_real === true);
+            verdictText.textContent = data.is_real ? "判定为真人" : "判定为非真人";
+            summaryEl.textContent =
+                `平均得分 ${data.antispoof_score}，${data.frames_real}/${data.frames_analyzed} 帧判为真人` +
+                (data.frames_analyzed === 0 ? "（帧里没有检测到脸）" : "");
+
+            framesEl.innerHTML = "";
+            data.frames.forEach((frame, index) => {
+                const row = document.createElement("div");
+                row.className = frame.is_real ? "frame-row real" : "frame-row";
+                row.innerHTML =
+                    `<span>帧 ${index + 1}</span>` +
+                    `<span class="bar"><span style="width:${Math.min(Math.max(frame.score, 0), 1) * 100}%"></span></span>` +
+                    `<span class="tag">${frame.score.toFixed(2)} ${frame.is_real ? "真人" : "非真人"}</span>`;
+                framesEl.appendChild(row);
+            });
+        }
+
+        async function runBurst() {
+            if (busy) return;
+            busy = true;
+            burstBtn.disabled = true;
+            try {
+                setStatus("正在请求摄像头权限…");
+                await openCamera();
+                badge.textContent = "抓帧中";
+                const frames = [];
+                for (let i = 0; i < BURST_FRAMES; i += 1) {
+                    if (video.videoWidth === 0) break;
+                    frames.push(drawTo(video));
+                    if (i < BURST_FRAMES - 1) await sleep(BURST_INTERVAL_MS);
+                }
+                if (!frames.length) throw new Error("摄像头没有输出画面。");
+                badge.textContent = "分析中";
+                setStatus("正在分析…");
+                render(await postFrames(frames));
+                setStatus("完成。");
+            } catch (err) {
+                setStatus(err.message, true);
+            } finally {
+                busy = false;
+                burstBtn.disabled = false;
+            }
+        }
+
+        async function runFile() {
+            if (busy) return;
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) {
+                setStatus("先选一张图片或一段视频。", true);
+                return;
+            }
+            busy = true;
+            fileBtn.disabled = true;
+            try {
+                const isVideo = file.type.startsWith("video/");
+                setStatus(isVideo ? "正在抽帧…" : "正在读取图片…");
+                const frames = isVideo ? await sampleVideo(file) : [await readAsDataURL(file)];
+                if (!frames.length) throw new Error("这段视频没抽出可用的帧。");
+                setStatus("正在分析…");
+                render(await postFrames(frames));
+                setStatus("完成。");
+            } catch (err) {
+                setStatus(err.message, true);
+            } finally {
+                busy = false;
+                fileBtn.disabled = false;
+            }
+        }
+
+        burstBtn.addEventListener("click", () => runBurst());
+        fileBtn.addEventListener("click", () => runFile());
+    </script>
+</body>
+
+</html>

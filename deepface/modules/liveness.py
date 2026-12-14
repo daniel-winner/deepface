@@ -1,8 +1,4 @@
 # built-in dependencies
-import base64
-import hashlib
-import hmac
-import json
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -12,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 # project dependencies
+from deepface.commons.challenge_utils import read_challenge_token, sign_challenge
 from deepface.commons.logger import Logger
 from deepface.models.Detector import FacialAreaRegion
 from deepface.modules import detection, modeling
@@ -57,6 +54,9 @@ SWING_REFERENCE = 0.40
 
 DEFAULT_FRAMES_PER_PHASE = 5
 DEFAULT_CHALLENGE_TTL = 180
+
+# stamped into the signed payload so a motion token cannot be presented to this verifier
+CHALLENGE_KIND = "flash"
 
 # fasnet is a per image classifier, so the passive signal is summarized over a handful of
 # frames spread across the challenge instead of over every uploaded frame
@@ -121,14 +121,14 @@ def issue_challenge(
     sequence = build_color_sequence(num_phases=num_phases)
     issued_at = time.time()
     payload = {
+        "k": CHALLENGE_KIND,
         "c": [[int(channel) for channel in color] for _, color in sequence],
         "iat": issued_at,
         "exp": issued_at + ttl_seconds,
     }
-    body = _b64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True))
-    signature = _sign(secret, body)
     return {
-        "challenge": f"{body}.{signature}",
+        "challenge": sign_challenge(secret, payload),
+        "kind": CHALLENGE_KIND,
         "colors": [{"name": name, "rgb": list(color)} for name, color in sequence],
         "frames_per_phase": frames_per_phase,
         "expires_at": payload["exp"],
@@ -139,6 +139,9 @@ def read_challenge(secret: str, token: str) -> List[Tuple[str, Tuple[int, int, i
     """
     Verify a challenge token and recover the color sequence it committed to.
 
+    A motion challenge token is rejected here rather than read as an empty color sequence, so
+    the two kinds cannot be swapped for one another.
+
     Args:
         secret (str): hmac key used when the challenge was issued.
         token (str): the 'challenge' string returned by issue_challenge.
@@ -146,30 +149,22 @@ def read_challenge(secret: str, token: str) -> List[Tuple[str, Tuple[int, int, i
     Returns:
         sequence (List[Tuple[str, Tuple[int, int, int]]]): (color name, rgb) per phase.
     """
-    if not isinstance(token, str) or "." not in token:
-        raise ValueError("Malformed liveness challenge.")
-
-    body, _, signature = token.rpartition(".")
-    if not hmac.compare_digest(signature, _sign(secret, body)):
-        raise ValueError("Liveness challenge signature is invalid.")
-
-    try:
-        payload = json.loads(_b64url_decode(body))
-        colors = payload["c"]
-        expires_at = float(payload["exp"])
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
-        raise ValueError(f"Liveness challenge payload is unreadable: {err}") from err
-
-    if time.time() > expires_at:
-        raise ValueError("Liveness challenge has expired.")
+    payload = read_challenge_token(secret, token)
+    _require_kind(payload, CHALLENGE_KIND)
 
     sequence: List[Tuple[str, Tuple[int, int, int]]] = []
-    for color in colors:
+    for color in payload["c"]:
         rgb = tuple(int(channel) for channel in color)
         if len(rgb) != 3 or any(channel < 0 or channel > 255 for channel in rgb):
             raise ValueError(f"Liveness challenge carries an out of range color: {color}")
         sequence.append((_color_name(rgb), rgb))
     return sequence
+
+
+def _require_kind(payload: Dict[str, Any], kind: str) -> None:
+    """Reject a token that was signed for the other liveness challenge kind."""
+    if payload.get("k") != kind:
+        raise ValueError(f"Liveness challenge is not a '{kind}' challenge.")
 
 
 # pylint: disable=too-many-positional-arguments
@@ -212,6 +207,12 @@ def analyze_flash_liveness(
         raise ValueError(f"Liveness analysis needs at least 2 color phases, but got {len(colors)}.")
 
     thr = {**LIVENESS_THRESHOLDS, **(thresholds or {})}
+
+    # 先把每帧转到真能检出脸的朝向，再进入测量；旋转帧直接送进去会一律检不出脸
+    phase_frames = [
+        [_oriented_for_detection(frame, detector_backend, min_face_size) for frame in group]
+        for group in phase_frames
+    ]
 
     phase_results, usable_phases = _measure_phases(
         phase_frames=phase_frames,
@@ -281,7 +282,8 @@ def analyze_antispoofing(
 
     Returns:
         result (Dict[str, Any]): dict with 'is_real' (majority of the analyzed frames),
-            'antispoof_score' (mean per frame score), 'frames_analyzed' and 'frames_real'.
+            'antispoof_score' (mean per frame score), 'frames_analyzed', 'frames_real' and
+            'frames', one entry per analyzed frame with its own verdict and score.
     """
     samples = _sample_frames_for_antispoofing(
         phase_frames=phase_frames,
@@ -295,14 +297,17 @@ def analyze_antispoofing(
             "antispoof_score": 0.0,
             "frames_analyzed": 0,
             "frames_real": 0,
+            "frames": [],
         }
 
     model = modeling.build_model(task="spoofing", model_name="Fasnet")
     scores: List[float] = []
+    frames: List[Dict[str, Any]] = []
     frames_real = 0
     for frame, (_region, x, y, w, h) in samples:
         is_real, score = model.analyze(img=frame, facial_area=(x, y, w, h))
         scores.append(float(score))
+        frames.append({"is_real": bool(is_real), "score": round(float(score), 4)})
         frames_real += 1 if is_real else 0
 
     return {
@@ -310,6 +315,7 @@ def analyze_antispoofing(
         "antispoof_score": round(float(np.mean(scores)), 4),
         "frames_analyzed": len(samples),
         "frames_real": frames_real,
+        "frames": frames,
     }
 
 
@@ -400,6 +406,36 @@ def _measure_phases(
         all_phases.append(phase)
 
     return all_phases, usable_phases
+
+
+def _oriented_for_detection(
+    frame: NDArray[Any],
+    detector_backend: str,
+    min_face_size: int,
+) -> NDArray[Any]:
+    """
+    Return the frame in whichever rotation actually contains a detectable face.
+
+    Some phones hand the onCameraFrame buffer over in sensor orientation, so the face the user
+    sees upright in the preview lands sideways (or upside down) in the raw frame. Haar-style
+    detectors are orientation sensitive and return nothing for a rotated face, which surfaces as
+    not_enough_phases even though the preview looks perfectly fine. Try the frame as-is first and
+    only then the three quarter turns, so the common upright case costs a single detection.
+    Color is rotation invariant, so skin and chromaticity measurements stay valid on the turned
+    frame.
+    """
+    if frame is None or frame.ndim != 3 or frame.shape[2] != 3:
+        return frame
+    for quarter in range(4):
+        candidate = frame if quarter == 0 else np.ascontiguousarray(np.rot90(frame, quarter))
+        if (
+            _largest_face_region(
+                candidate, detector_backend=detector_backend, min_face_size=min_face_size
+            )
+            is not None
+        ):
+            return candidate
+    return frame
 
 
 def _largest_face_region(
@@ -622,16 +658,3 @@ def _color_name(rgb: Tuple[int, int, int]) -> str:
     if NEUTRAL_COLOR[1] == rgb:
         return NEUTRAL_COLOR[0]
     return "custom"
-
-
-def _sign(secret: str, body: str) -> str:
-    return hmac.new(secret.encode("utf-8"), body.encode("utf-8"), hashlib.sha256).hexdigest()
-
-
-def _b64url_encode(raw: str) -> str:
-    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
-
-
-def _b64url_decode(body: str) -> str:
-    padded = body + "=" * (-len(body) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
