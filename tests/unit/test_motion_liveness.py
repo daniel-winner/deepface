@@ -95,13 +95,13 @@ def mouth_open(frames: int = 12, center: int = 6, peak: float = 0.9) -> List[Fac
 
 
 def drift(field: str, sign: int, magnitude: float, frames: int = 12, peak: float = 1.6):
-    """A head that swings past the requirement and stays there, which is not a return."""
+    """A head that swings past the requirement and stays there."""
     values = [sign * magnitude * peak * min(1.0, i / 4) for i in range(frames)]
     return [pose(**{field: value}) for value in values]
 
 
 def tilt_nod(frames: int = 12, magnitude: float = 18.0) -> List[FacePose]:
-    """A nod performed while the head tilts well past what a nod may carry."""
+    """A nod performed while the head tilts well over."""
     out = []
     for i in range(frames):
         pitch = -magnitude * 1.6 * math.sin(math.pi * i / (frames - 1)) ** 2
@@ -284,24 +284,20 @@ def test_a_blink_by_someone_whose_eyes_read_low_still_passes(monkeypatch):
     assert result["actions"][0]["passed"] is True
 
 
-def test_an_overshoot_that_comes_back_most_of_the_way_passes(monkeypatch):
-    """Turning well past the requirement and returning most of the way is a sweep and a return.
-
-    Demanding the head come back to within half the required angle no matter how far it went
-    rejects exactly the performers who move freely, and a photo does not sweep at all.
-    """
+def test_an_overshoot_passes(monkeypatch):
+    """Turning well past the requirement is a sweep, however far the head ends up afterwards."""
     values = [0.0, 0.0, 8.0, 24.0, 40.0, 43.0, 40.0, 30.0, 22.0, 16.0, 12.0, 12.0]
     result = analyze([action(motion.TURN, 1, 18.0)], [[pose(yaw=v) for v in values]], monkeypatch)
     assert result["actions"][0]["passed"] is True
 
 
-def test_a_window_that_opens_on_a_blink_is_not_a_blink(monkeypatch):
-    """The first frames are the window's start state; opening on a shut eye is not a blink."""
+def test_a_window_that_opens_on_a_blink_still_counts(monkeypatch):
+    """The eyes were open and then shut within the window, which is all a blink has to show."""
     poses = [pose(eye_open=0.15, eye_a_open=0.15, eye_b_open=0.15) for _ in range(2)]
     poses += [pose() for _ in range(4)]
     poses += blink(frames=6, center=3, width=1)
     result = analyze([action(motion.BLINK, 0, 0.35)], [poses], monkeypatch)
-    assert result["actions"][0]["reason"] == "eyes_not_open"
+    assert result["actions"][0]["passed"] is True
 
 
 def test_a_shut_eyes_photo_is_still_not_a_blink(monkeypatch):
@@ -331,21 +327,41 @@ def test_holding_the_eyes_shut_is_not_a_blink(monkeypatch):
 def test_a_mouth_that_is_still_closing_passes(monkeypatch):
     """The window is a fixed number of frames, so finishing the close inside it is not the test."""
     values = [0.05, 0.05, 0.05, 0.4, 0.7, 0.85, 0.85, 0.7, 0.55, 0.45, 0.4, 0.38]
-    result = analyze([action(motion.OPEN_MOUTH, 0, 0.55)], [[pose(jaw_open=v) for v in values]], monkeypatch)
+    result = analyze(
+        [action(motion.OPEN_MOUTH, 0, 0.55)], [[pose(jaw_open=v) for v in values]], monkeypatch
+    )
     assert result["actions"][0]["passed"] is True
 
 
-def test_a_motion_that_never_returns_fails(monkeypatch):
+def test_a_mouth_that_stays_open_passes(monkeypatch):
+    """Opening the mouth is the action; whether it is closed again by the end is not judged."""
+    values = [0.05, 0.05, 0.05, 0.4, 0.7] + [0.85] * 7
     result = analyze(
-        [action(motion.TURN, 1, 18.0)], [drift("yaw", 1, 18.0)], monkeypatch
+        [action(motion.OPEN_MOUTH, 0, 0.55)], [[pose(jaw_open=v) for v in values]], monkeypatch
     )
-    assert result["actions"][0]["reason"] == "did_not_return"
-    assert result["actions"][0]["passed"] is False
+    assert result["actions"][0]["passed"] is True
 
 
-def test_a_tilt_is_not_a_nod(monkeypatch):
-    result = analyze([action(motion.NOD, 1, 18.0)], [tilt_nod()], monkeypatch)
-    assert result["actions"][0]["reason"] == "head_tilted"
+def test_a_head_that_turns_and_stays_there_passes(monkeypatch):
+    """A live face that turned and held the pose moved as much as one that turned and returned."""
+    result = analyze([action(motion.TURN, 1, 18.0)], [drift("yaw", 1, 18.0)], monkeypatch)
+    assert result["actions"][0]["passed"] is True
+    assert result["is_real"] is True
+
+
+def test_a_nod_with_a_tilt_is_still_a_nod(monkeypatch):
+    """The pitch swept past the requirement, and a head that also tilted is still a live one."""
+    result = analyze([action(motion.NOD, -1, 18.0)], [tilt_nod()], monkeypatch)
+    assert result["actions"][0]["passed"] is True
+
+
+def test_a_minimal_but_correct_performer_is_not_rejected_for_a_low_score(monkeypatch):
+    """The score describes how well the actions were performed; it does not gate the verdict."""
+    actions = [action(motion.TURN, 1, 18.0), action(motion.BLINK, 0, 0.35)]
+    groups = [flick("yaw", 1, 18.0, hold=2), blink()]
+    result = analyze(actions, groups, monkeypatch)
+    assert result["is_real"] is True
+    assert result["reject_reason"] is None
 
 
 def test_too_few_measured_frames_is_reported_on_its_own(monkeypatch):

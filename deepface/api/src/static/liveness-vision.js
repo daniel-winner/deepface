@@ -49,31 +49,28 @@
     const JAW_CLOSED = 0.25;
     const JAW_OPEN = 0.65;
 
-    // As in deepface/modules/motion.py: a head tilt is not a turn or a nod, a blink has to
-    // survive more than one frame to count, and holding the eyes shut is a different motion.
-    const MAX_ROLL_DRIFT = 25.0;
+    // As in deepface/modules/motion.py: a blink has to survive more than one frame to count and
+    // holding the eyes shut is a different motion.
     const MIN_BLINK_HOLD = 2;
     const BLINK_MAX_FRACTION = 0.45;
     const BLINK_DIM_MARGIN = 0.25;
     // As in deepface/modules/motion.py: a short window makes an ordinary slow blink look like a
     // held eye, so the fraction only counts once the shut period is long enough in frames.
     const BLINK_HELD_SHUT_FRAMES = 7;
-    // A head action is over once it has gone past the requirement, been held and come back to
-    // the pose it started from. Waiting for that instead of for a fixed frame count is what
-    // lets the page send the frames around the peak of the motion rather than a window that
-    // may have missed it. The cap is only a backstop for a performer who never returns.
-    // The same tolerance the verifier uses: a fraction of how far the motion actually went,
-    // with half the requirement as the floor underneath, so an overshoot that comes back most
-    // of the way closes the window and passes together.
-    const RETURN_BACK_FRACTION = 0.40;
+    // As in deepface/modules/motion.py: a mouth that is already open when the window starts is
+    // a photo, so such a window is closed early and recaptured from rest.
+    const MOUTH_SHUT = 0.3;
+    // An action is over once it has gone past the requirement and been held there: coming back
+    // to the starting pose is not something the verifier asks for. Waiting for that instead of
+    // for a fixed frame count is what lets the page send the frames around the peak of the
+    // motion rather than a window that may have missed it. The cap is only a backstop for a
+    // performer who never gets there.
     const MAX_WINDOW_FRAMES = 30;
+    // The server will not judge an action with fewer measured frames than this.
+    const MIN_JUDGE_FRAMES = 5;
     // Past this many frames without reaching the requirement, the attempt is over whether or
     // not the performer thinks so; the server gets the frames and says why they failed.
     const MIN_ATTEMPT_FRAMES = 14;
-    // As in deepface/modules/motion.py: a mouth that is already open is a photo, and one that is
-    // still open when the window ends did not perform the action, it was already doing it.
-    const MOUTH_SHUT = 0.3;
-    const MOUTH_RETURN_FRACTION = 0.5;
 
     let loading = null;
 
@@ -294,11 +291,9 @@
         const measured = item.action !== "blink";
 
         const history = [];
-        const rolls = [];
         let peak = 0;
         let hold = 0;
         let run = 0;
-        let tilt = 0;
 
         // A causal three frame median, standing in for the centered one pose.py runs. It reads
         // the same at the edges as the server does at its verdict, which is what the numbers on
@@ -317,28 +312,17 @@
             }
 
             history.push(median(poses.slice(-3).map((entry) => entry[field])));
-            rolls.push(median(poses.slice(-3).map((entry) => entry.roll)));
 
             const value = measuredValue();
             run = value >= magnitude ? run + 1 : 0;
             hold = Math.max(hold, run);
             peak = Math.max(peak, value);
-
-            if (item.action === "nod") {
-                tilt = Math.max(tilt, Math.abs(rolls[rolls.length - 1] - rolls[0]));
-            }
         }
 
         function measuredValue() {
             const latest = history[history.length - 1];
             if (item.action === "open_mouth") return latest;
             return (Number(item.sign) || 0) * (latest - median(history.slice(0, 3)));
-        }
-
-        // How far back the head still has to come before the window closes, mirroring the
-        // verifier's rule so the page never closes a window the server then rejects.
-        function returnTolerance() {
-            return Math.max(0.5 * magnitude, RETURN_BACK_FRACTION * peak);
         }
 
         function state() {
@@ -351,13 +335,11 @@
             if (!measured) {
                 const last = poses[poses.length - 1];
                 const opennessNow = Math.max(last.eye_a_open, last.eye_b_open);
-                // "shut" is measured against how open this person's eyes are, not against a fixed
-                // zero, because eye openness has no fixed zero across cameras and faces. The level
-                // is the wider of the opening median and the most open frame seen so far: the
-                // server takes the median of the last three as well, which a live hint cannot know,
-                // but by the end of the window the running max is the same number.
+                // "shut" is measured against how open this person's eyes get in the window, not
+                // against a fixed zero, because eye openness has no fixed zero across cameras and
+                // faces. The most open frame seen so far stands in for it, as it does server side.
                 const levels = poses.map((entry) => entry.eye_open);
-                const level = Math.max(median(levels.slice(0, 3)), Math.max.apply(null, levels));
+                const level = Math.max.apply(null, levels);
                 const dim = levels.filter((value) => value < level - BLINK_DIM_MARGIN).length;
                 // a blink that occupies too much of the window is a held eye, not a blink, and
                 // the server rejects it, so the hint has to say so rather than call it done
@@ -393,47 +375,23 @@
                         note: "先闭上嘴，再张大",
                     };
                 }
-                // Going up is half the action. The window is a fixed number of frames, so the
-                // hint has to say when the mouth is back down rather than let the performer stop
-                // at the peak and be told at the end that it was still open.
-                const backBy = start + MOUTH_RETURN_FRACTION * Math.max(0, peak - start);
-                const opened = peak >= magnitude;
-                const done = held && value <= backBy;
+                // Going up is the whole action as far as the verifier is concerned; staying open
+                // or closing again are both fine.
                 return {
-                    label: !opened
-                        ? "张开 " +
+                    label: held
+                        ? "张嘴完成"
+                        : "张开 " +
                           Math.round(value * 100) +
                           "% / 需要 " +
                           Math.round(magnitude * 100) +
-                          "%"
-                        : done
-                          ? "张嘴完成"
-                          : "合上 " +
-                            Math.round(value * 100) +
-                            "% / 需要 ≤ " +
-                            Math.round(backBy * 100) +
-                            "%",
+                          "%",
                     fraction: clamp(value / magnitude, 0, 1),
-                    held: done,
+                    held: held,
                     peak: peak,
-                    note: opened && !done ? "张大以后合上" : "",
+                    note: "",
                 };
             }
 
-            // Once the requirement is met the instruction has to flip: staying at the peak is
-            // what the server rejects, so telling the performer to hold on is telling them to
-            // fail. The hint asks for the return instead, and only goes quiet once it happened.
-            const back = Math.abs(value) <= returnTolerance();
-            const note =
-                tilt > MAX_ROLL_DRIFT
-                    ? "头保持正，别歪"
-                    : value < 0
-                      ? "方向反了"
-                      : held
-                        ? back
-                          ? ""
-                          : "停一下，再回正"
-                        : "";
             return {
                 label:
                     (item.action === "turn" ? "偏转 " : "俯仰 ") +
@@ -444,52 +402,43 @@
                 fraction: clamp(value / magnitude, 0, 1),
                 held: held,
                 peak: peak,
-                note: note,
+                note: value < 0 ? "方向反了" : "",
             };
         }
 
-        // The action is over once it has gone past the requirement, been held there and come
-        // back toward the pose it started from - the same three things the server looks for.
-        // Stopping the capture on that, instead of on a frame count, is what lets the page send
-        // the frames around the peak of the motion: a fixed window can end in the middle of a
-        // slow motion or start after a quick one, and both read as a failed action for no
-        // reason the performer can act on.
+        // The action is over once it has gone past the requirement and been held there - the
+        // same two things the server looks for. Stopping the capture on that, instead of on a
+        // frame count, is what lets the page send the frames around the peak of the motion: a
+        // fixed window can end in the middle of a slow motion or start after a quick one, and
+        // both read as a failed action for no reason the performer can act on.
         function complete() {
             // too few frames to judge either way is not a reason to stop; the cap is
-            if (poses.length < 4) return false;
+            if (poses.length < MIN_JUDGE_FRAMES) return false;
             if (poses.length >= MAX_WINDOW_FRAMES) return true;
+            // The server smooths with a centered median and this one with a causal one, which
+            // can read one frame fewer at the tail, so a smoothed action is closed one frame
+            // past the hold the verifier asks for.
             const needed =
-                item.action === "blink" ? Math.max(MIN_BLINK_HOLD, holdNeeded) : holdNeeded;
+                item.action === "blink" ? Math.max(MIN_BLINK_HOLD, holdNeeded) : holdNeeded + 1;
             // an attempt that never gets past the requirement is not going to get there later
             // either, so stop rather than let the cap run out on a performer who is not moving
             if (hold < needed) return poses.length < MIN_ATTEMPT_FRAMES ? false : true;
             if (item.action === "blink") {
                 const levels = poses.map((entry) => entry.eye_open);
-                const level = Math.max(median(levels.slice(0, 3)), Math.max.apply(null, levels));
-                const dim = levels.filter((value) => value < level - BLINK_DIM_MARGIN).length;
+                const openLevel = Math.max.apply(null, levels);
+                const dim = levels.filter((value) => value < openLevel - BLINK_DIM_MARGIN).length;
                 const tooLong =
                     dim >= BLINK_HELD_SHUT_FRAMES && dim / levels.length > BLINK_MAX_FRACTION;
-                // the window has to end with the eyes open again, measured against how open they
-                // get in this window: an absolute cutoff would never close for a face whose eyes
-                // normally read low, and the window would run to the cap on a correct blink
-                const openLevel = Math.max.apply(null, levels);
-                return (
-                    peak >= 1 - magnitude &&
-                    !tooLong &&
-                    median(levels.slice(-3)) >= openLevel - BLINK_DIM_MARGIN
-                );
+                return peak >= 1 - magnitude && !tooLong;
             }
             if (item.action === "open_mouth") {
                 const start = history.length ? median(history.slice(0, 3)) : 0;
                 // a window that opened on an open mouth is rejected for its start state whatever
                 // the performer does next, so stop it early and let the page recapture from rest
                 if (start > MOUTH_SHUT) return true;
-                return measuredValue() <= start + MOUTH_RETURN_FRACTION * Math.max(0, peak - start);
             }
-            // a turn or a nod is over when its tail is inside the verifier's tolerance, taken as
-            // the median of the last three - the same window the verifier ends its baseline on
-            const baseline = median(history.slice(0, 3));
-            return Math.abs(median(history.slice(-3)) - baseline) <= returnTolerance();
+            // a turn, a nod or a mouth is done once it has been held past the requirement
+            return true;
         }
 
         return { push: push, state: state, complete: complete };

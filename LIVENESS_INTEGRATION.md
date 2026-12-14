@@ -163,12 +163,18 @@ flash 响应 200（反光部分）：
     "is_real": true,
     "antispoof_score": 0.9182,
     "frames_analyzed": 3,
-    "frames_real": 3
+    "frames_real": 3,
+    "frames": [
+      {"is_real": true, "score": 0.9312},
+      {"is_real": true, "score": 0.9044},
+      {"is_real": true, "score": 0.9190}
+    ]
   }
 }
 ```
 
-`antispoof_score` 是 FasNet 各帧得分的均值，`is_real` 是多数帧投票结果。
+`antispoof_score` 是 FasNet 各帧得分的均值，`is_real` 是多数帧投票结果，
+`frames` 是按分析顺序的逐帧明细（结构与 3.6 的响应相同），客户端可以逐帧展示得分。
 
 motion 响应 200：
 
@@ -201,14 +207,20 @@ motion 响应 200：
 ```
 
 `peak` 是该动作实测到的幅度（turn/nod 为度，open_mouth/blink 为 0~1 的开合度），
-`residual` 是窗口结束时离起始姿态还差多少，`hold_frames` 是连续满足幅度的帧数。
+`residual` 只是参考值：窗口结束时离起始姿态还差多少，**不参与判定**——转过头后停在
+那里的人，和转过去又转回来的人，移动量一样大，照片两者都做不到。
+`hold_frames` 是连续满足幅度的帧数。`score` 描述动作做得有多好（幅度 0.7 + 保持 0.3），
+同样**不作为门槛**，`is_real` 只看每个动作有没有做到位。
 `failed_actions` 列出没通过的动作及原因，客户端可以只重做这些动作再 verify 一次
 （新帧追加进同一 `action` 索引，服务端按整条序列重新判定，不需要新 token）。
 
 motion 的 `reject_reason` 枚举：`not_enough_frames`（有效帧太少，测不了）、
-`no_motion`（完全没有动作，照片的最强信号）、`action_not_completed`（动了但没做到位）、
-`low_liveness_score`。单动作的 `reason` 更细：`no_excursion`、`not_held`、`did_not_return`、
-`head_tilted`、`mouth_not_open`、`mouth_not_shut`、`not_brief`、`eyes_not_shut`、`eyes_not_open`。
+`no_motion`（完全没有动作，照片的最强信号）、`action_not_completed`（动了但没做到位）。
+单动作的 `reason` 更细：`no_excursion`（没扫到要求的幅度）、`not_held`（扫到了但没稳住）、
+`mouth_not_open`、`mouth_not_shut`（窗口开始时嘴就是张开的，不算做过这个动作）、
+`not_brief`（眼睛闭得太久）、`eyes_not_shut`（没闭到位）、`eyes_held_shut`、
+`eyes_not_open`（整个窗口里眼睛都没睁开过）。判定只问"这个动作有没有真的发生"，
+不再要求做完回到起始姿态。
 
 错误一律 400，body 为 `{"error": "...含堆栈..."}` 或 `{"exception": "..."}`；
 token 验签失败、过期、kind 不匹配、阶段/动作索引越界、帧缺失都走这里。
@@ -262,6 +274,41 @@ mediapipe 官方地址。
 
 302 跳转到演示页 `/static/liveness.html`，可用于联调和阈值标定。
 
+### 3.6 POST /liveness/antispoof
+
+FasNet 被动反欺骗信号单独跑：不发 challenge、不做动作校验，只回答"这张脸在自身光照下
+是否自然"。用来对着真人、照片、屏幕重放、录播做测试，或作为与活体 challenge 并列的
+第三条信号。只接受 JSON body。
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `frames` | array | 必填 | base64 data URL，按抓取顺序；一次最多 30 帧 |
+| `detector_backend` | string | `"opencv"` | 人脸检测器，只用于在帧里定位脸 |
+| `max_frames` | int | 3 | FasNet 实际打分的帧数，均匀分布在上传帧里 |
+
+响应 200：
+
+```json
+{
+  "is_real": true,
+  "antispoof_score": 0.9182,
+  "frames_analyzed": 3,
+  "frames_real": 3,
+  "frames": [
+    {"is_real": true, "score": 0.9312}
+  ]
+}
+```
+
+`frames` 每被打分帧一条、按分析顺序；一帧里都没检出脸时 `frames_analyzed` 为 0、
+`frames` 为空数组、`is_real` 为 false（脸太小、侧脸、太暗都会这样，应提示重抓）。
+超过 30 帧、空 `frames` 都是 400。
+
+### 3.7 GET /antispoof
+
+302 跳转到独立测试页 `/static/antispoof.html`：摄像头连拍、或从相册选图片 / 视频抽帧，
+单独跑 FasNet 信号并逐帧展示得分。联调和复现攻击样例用。
+
 ## 4. 客户端采集契约（自研前端必读）
 
 演示页是最小参考实现，自研客户端必须满足：
@@ -288,7 +335,8 @@ mediapipe 官方地址。
    所以 sign=1 在预览里显示为"向右转头"+ 右箭头，sign=-1 为左；nod 的 sign=1 抬头、
    sign=-1 低头（垂直方向不受镜像影响）。自研前端按这个映射画提示即可，不需要标定。
 9. **动作节奏**：每个动作先留约 700ms 让用户进入姿态，再按约 180ms 间隔抓
-   `frames_per_action` 帧；动作之间不要剪掉回位过程，"回到起始位置"本身就是判定的一部分。
+   `frames_per_action` 帧。判定只看动作有没有发生，不要求做完后回到起始姿态，所以
+   帧要覆盖"开始 → 到位并保持"这一段；用户做完不回去也照样通过。
    **眨眼除外**：眨眼只有一两百毫秒，180ms 的间隔会让它整段落在两帧之间，服务端根本没
    看到闭合，动作就会以 `not_brief` 失败。抓眨眼时把间隔压到 70ms 左右。
 10. **重试**：verify 返回的 `failed_actions` 非空时，可以对这些 `action` 索引补抓帧并
@@ -328,7 +376,8 @@ mediapipe 官方地址。
 
 注意第二行：被高饱和屏幕光照射的真人脸，FasNet 有可能判"不自然"。因此**不要**把
 `antispoofing.is_real` 当作反光结果的否决票；要融合也应由飞涂侧按自己的业务阈值做，
-仓库刻意不提供融合分数。
+仓库刻意不提供融合分数。想在不走 challenge 的情况下单独测这条信号，用
+`POST /liveness/antispoof`（3.6）或演示页 `/antispoof`（3.7）。
 
 动作检测是第三条独立信号，回答"脸能不能做出随机方向的动作"。它和反光检测的取舍：
 
@@ -393,15 +442,16 @@ challenge 是无状态签名令牌，服务端不存会话，因此横向扩容�
 | 键 | easy | medium | hard | 含义 |
 | ---|---|---|---|---|
 | `num_actions` | 3 | 4 | 5 | 一次 challenge 考几个动作 |
-| `angle` | 12° | 18° | 26° | turn / nod 必须扫过的角度 |
-| `jaw_open` | 0.45 | 0.55 | 0.65 | 张嘴的开口度下限 |
-| `eye_dip` | 0.45 | 0.35 | 0.30 | 眨眼时眼睛必须闭合到的开合度 |
+| `angle` | 8° | 12° | 18° | turn / nod 必须扫过的角度 |
+| `jaw_open` | 0.38 | 0.45 | 0.52 | 张嘴的开口度下限（必须高于 `MOUTH_SHUT` 0.30） |
+| `eye_dip` | 0.45 | 0.45 | 0.38 | 眨眼时眼睛必须闭合到的开合度；数值越大越宽松 |
 | `min_hold_frames` | 2 | 2 | 3 | 连续满足幅度的帧数，防单帧抖动 |
 | `frames_per_action` | 10 | 12 | 14 | 建议每动作抓帧数 |
 
 标定用 `scripts/calibrate_motion.py`：对着摄像头跑若干次真实 challenge，打印每个动作的
 `peak / residual / hold_frames / score`，并把通过与未通过两组的取值范围分开列出来。
 阈值要落在两组之间才有区分度；落不进去就说明你的摄像头/光照下需要调。
+`residual` 和 `score` 只是参考量，判定不依赖它们，调参时盯 `peak` 与 `hold_frames`。
 
 ```bash
 PYTHONPATH=. python scripts/calibrate_motion.py --trials 5 --difficulty medium

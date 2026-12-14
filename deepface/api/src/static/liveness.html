@@ -524,11 +524,11 @@
         const CAPTURE_WIDTH = 640;
         const JPEG_QUALITY = 0.72;
         const MOTION_SETTLE_MS = 700;  // time to get into position before capturing
-        // A window that opens on a natural blink or mid-yawn is rejected for not starting at
-        // rest, so the page waits, bounded, for the face to be at rest before the window opens.
-        // The verifier judges a start state against the person's own range rather than against
-        // these numbers, and a window that still opens badly is recaptured; this gate keeps that
-        // to the occasional case.
+        // A window that opens mid-yawn is rejected for a mouth action's start state, so the
+        // page waits, bounded, for the face to be at rest before the window opens. The verifier
+        // judges that start state against the person's own range rather than against these
+        // numbers, and a window that still opens badly is recaptured; this gate keeps that to
+        // the occasional case.
         const REST_EYES_OPEN = 0.55;
         const REST_MOUTH_SHUT = 0.3;
         const REST_FRAMES = 3;
@@ -545,19 +545,15 @@
             not_enough_frames: "有效帧太少",
             no_excursion: "没有转到要求的幅度",
             not_held: "动作太快，没有稳住",
-            did_not_return: "没有回到起始位置",
-            head_tilted: "头部倾斜过多，不算转头或点头",
             mouth_not_open: "嘴没有张开",
             mouth_not_shut: "开始检测时嘴就是张开的",
-            mouth_still_open: "嘴还没有合上",
             not_brief: "没有连续两帧看到眼睛闭合",
             eyes_held_shut: "眼睛闭太久了，眨一下就好",
             eyes_not_shut: "眼睛没有闭上",
-            eyes_not_open: "窗口起点或终点眼睛是闭着的",
-            // the three a whole challenge can be rejected for, rather than one action
+            eyes_not_open: "整个窗口里眼睛都没有睁开过",
+            // the two a whole challenge can be rejected for, rather than one action
             no_motion: "没有检测到任何动作，疑似照片或屏幕重放",
             action_not_completed: "动作做了但没做到位",
-            low_liveness_score: "活体置信度不足",
         };
 
         const SIGNAL_LABELS = {
@@ -573,7 +569,7 @@
         const MOTION_PROMPTS = {
             turn: { 1: { arrow: "→", text: "向右转头" }, "-1": { arrow: "←", text: "向左转头" } },
             nod: { 1: { arrow: "↑", text: "抬头" }, "-1": { arrow: "↓", text: "低头" } },
-            open_mouth: { 0: { arrow: "○", text: "张大嘴，再合上" } },
+            open_mouth: { 0: { arrow: "○", text: "张大嘴" } },
             blink: { 0: { arrow: "−", text: "眨一次眼" } },
         };
 
@@ -1006,16 +1002,14 @@
         }
 
         function motionMeasured(item) {
-            const signed = item.action === "turn" || item.action === "nod";
             let measured;
             if (item.action === "open_mouth") measured = `张开 ${Math.round(item.peak * 100)}%`;
             else if (item.action === "blink") measured = `闭合至 ${Math.round(item.peak * 100)}%`;
             else measured = `偏转 ${item.peak}°`;
 
-            // the two numbers a failure is decided by, so a row explains itself instead of
-            // leaving the reader to guess which rule fired
+            // hold is the other number a failure is decided by, so a row explains itself instead
+            // of leaving the reader to guess which rule fired; where the head ended up is not judged
             const detail = [`保持 ${item.hold_frames} 帧`];
-            if (signed) detail.push(`回位差 ${item.residual}°`);
             return `${measured}<span class="detail">${detail.join(" · ")}</span>`;
         }
 

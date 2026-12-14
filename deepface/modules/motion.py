@@ -33,13 +33,10 @@ ACTION_FIELDS: Dict[str, str] = {
 
 # turn and nod carry a sign because they have two directions; the sign lives in the uploaded
 # frame's image coordinates, so the client maps it onto the direction it asks the performer
-# for and the verifier only checks that the sweep went that way and came back.
+# for and the verifier only checks that the sweep went that way.
 SIGNED_ACTIONS: Tuple[str, ...] = (TURN, NOD)
 
-# A head tilt is not a turn, so a turn or a nod is only accepted while roll stays put.
-MAX_ROLL_DRIFT = 25.0
-
-# A mouth that is not back at rest by the end of the window did not perform the action, it was
+# A mouth that is already open when the window starts never performed the action, it was
 # already in that state, which is what a photo looks like.
 MOUTH_SHUT = 0.30
 
@@ -48,18 +45,6 @@ MOUTH_SHUT = 0.30
 # requirement on the first one: openness has no fixed zero across cameras and faces, so a face
 # whose eyes normally read 0.5 must not be told its correct blink began with them shut.
 EYES_OPEN_FLOOR = 0.40
-
-# How far back down the mouth has to come by the end of the window, as a fraction of how far
-# open it got. The window is a fixed number of frames, so a performer who is still closing when
-# it ends did the action; a photo of an open mouth is open at every frame and never gets here.
-MOUTH_RETURN_FRACTION = 0.5
-
-# How far back a turn or a nod has to come, as a fraction of how far it actually went, on top of
-# the absolute floor of half the requirement. Demanding the head return to within half the
-# required angle no matter how far it went rejects the most natural overshoot there is: someone
-# who turns 40 degrees for an 18 degree requirement and comes back to 13 degrees off performed
-# the sweep and returned, and neither a photo nor a held pose does that.
-RETURN_BACK_FRACTION = 0.40
 
 # How much of the window a blink may occupy. A blink is a transient; holding the eyes shut is
 # a different motion and a spoof can hold them shut for as long as it likes.
@@ -83,34 +68,36 @@ DEFAULT_MIN_HOLD_FRAMES = 2
 # An action needs this many frames with a measured face before it can be judged at all.
 DEFAULT_MIN_FRAMES = 5
 
-# A motion is judged on how far it went, how much of it came back, and how steadily it was
-# held, each normalized so that overshooting the requirement scores 1.
-SCORE_WEIGHTS: Dict[str, float] = {"reach": 0.50, "return": 0.30, "hold": 0.20}
+# How well an action was performed, by how far it went and how steadily it was held, each
+# normalized so that overshooting the requirement scores 1. Coming back to the starting pose is
+# not part of it: a face that turned and stayed turned moved as much as one that returned, and a
+# photo does neither. The score is reported for a caller to weigh, never to reject on.
+SCORE_WEIGHTS: Dict[str, float] = {"reach": 0.70, "hold": 0.30}
 
 # Difficulty sets how many actions are asked for and how far each one must go. These are
 # starting points: collect real and spoof samples in your own deployment and retune them.
 MOTION_DIFFICULTIES: Dict[str, Dict[str, float]] = {
     "easy": {
         "num_actions": 3,
-        "angle": 12.0,
-        "jaw_open": 0.45,
+        "angle": 8.0,
+        "jaw_open": 0.38,
         "eye_dip": 0.45,
         "min_hold_frames": 2,
         "frames_per_action": 10,
     },
     "medium": {
         "num_actions": 4,
-        "angle": 18.0,
-        "jaw_open": 0.55,
-        "eye_dip": 0.35,
+        "angle": 12.0,
+        "jaw_open": 0.45,
+        "eye_dip": 0.45,
         "min_hold_frames": 2,
         "frames_per_action": 12,
     },
     "hard": {
         "num_actions": 5,
-        "angle": 26.0,
-        "jaw_open": 0.65,
-        "eye_dip": 0.30,
+        "angle": 18.0,
+        "jaw_open": 0.52,
+        "eye_dip": 0.38,
         "min_hold_frames": 3,
         "frames_per_action": 14,
     },
@@ -118,7 +105,6 @@ MOTION_DIFFICULTIES: Dict[str, Dict[str, float]] = {
 
 DEFAULT_DIFFICULTY = "medium"
 DEFAULT_CHALLENGE_TTL = 180
-DEFAULT_SCORE_THRESHOLD = 0.50
 
 
 def build_action_sequence(
@@ -284,15 +270,20 @@ def analyze_motion_liveness(
     actions: Sequence[Dict[str, Any]],
     difficulty: str = DEFAULT_DIFFICULTY,
     min_frames: int = DEFAULT_MIN_FRAMES,
-    score_threshold: float = DEFAULT_SCORE_THRESHOLD,
 ) -> Dict[str, Any]:
     """
     Decide whether a face is live by checking that it performed the requested motions.
 
     The client asks the performer to turn, nod, open the mouth and blink, in an order and with
     directions it only learns from the signed challenge. Each frame is measured into a FacePose
-    and the resulting series is checked for an excursion that goes far enough, stays past the
-    requirement for a few frames, and comes back. A photo or a printout cannot produce one.
+    and the resulting series is checked for an excursion that goes far enough and stays past the
+    requirement for a few frames. A photo or a printout cannot produce one.
+
+    Coming back to the starting pose is not asked for. A live face that turns and stays turned
+    has moved exactly as much as one that turned and returned, so demanding the return only
+    rejects performers who move freely; a photo fails for never moving at all. What is still
+    asked for is that the action be a change of state within the window, because that is what a
+    photo cannot fake: a mouth that starts shut, eyes that were open before they closed.
 
     This defeats static spoofs. A screen replaying a recording of someone performing every
     action still passes, which is what analyze_flash_liveness and FasNet are for; run them
@@ -306,11 +297,11 @@ def analyze_motion_liveness(
         difficulty (str): one of MOTION_DIFFICULTIES keys, for the thresholds the challenge was
             issued under.
         min_frames (int): how many frames with a measured face an action needs to be judged.
-        score_threshold (float): the fused score is_real is decided against.
 
     Returns:
         result (Dict[str, Any]): dict with 'is_real', 'score', 'reject_reason', 'failed_actions'
-            and a per action breakdown.
+            and a per action breakdown. 'score' describes how well the actions were performed;
+            it is not a gate on 'is_real'.
     """
     if len(actions) != len(action_frames):
         raise ValueError(
@@ -339,7 +330,7 @@ def analyze_motion_liveness(
     passed = [result for result in results if result["passed"]]
     score = float(np.mean([result["score"] for result in results])) if results else 0.0
 
-    reject_reason = _reject_reason(results, passed, score, score_threshold)
+    reject_reason = _reject_reason(results, passed)
     is_real = reject_reason is None
 
     result = {
@@ -491,15 +482,12 @@ def _judge_action(
     else:
         _judge_sweep(report, poses, action, settings)
 
-    # coming back is scaled by how far the motion actually went, so a face that never moved
-    # does not collect credit for a return it never had to make
+    # how far the motion went and how steadily it was held, so that a face that never moved does
+    # not collect credit for a hold it never had to make
     reach = min(1.0, report["peak"] / (2.0 * float(item["magnitude"])))
-    came_back = reach * (1.0 - min(1.0, report["residual"] / float(item["magnitude"])))
     held = min(1.0, report["hold_frames"] / (settings["min_hold_frames"] + 1))
     report["score"] = round(
-        SCORE_WEIGHTS["reach"] * reach
-        + SCORE_WEIGHTS["return"] * came_back
-        + SCORE_WEIGHTS["hold"] * held,
+        SCORE_WEIGHTS["reach"] * reach + SCORE_WEIGHTS["hold"] * held,
         4,
     )
     return report
@@ -511,23 +499,13 @@ def _judge_sweep(
     action: str,
     settings: Dict[str, float],
 ) -> None:
-    """Judge a turn or a nod: an excursion in the signed direction that comes back."""
+    """Judge a turn or a nod: an excursion in the signed direction that is held."""
     field = ACTION_FIELDS[action]
     sign = int(report["sign"])
     magnitude = float(report["magnitude"])
 
     values = _series(poses, field)
     baseline = _baseline(values[:3])
-
-    if action == NOD:
-        # a nod is measured against pitch, but a head that tilts while nodding is not a nod.
-        # The reference is the roll at the start of the window, because a roll that drifts
-        # across the whole window is exactly what this check is looking for.
-        rolls = _series(poses, "roll")
-        roll_baseline = _baseline(rolls[:3])
-        if max(abs(roll - roll_baseline) for roll in rolls) > MAX_ROLL_DRIFT:
-            report["reason"] = "head_tilted"
-            return
 
     signed = [sign * (value - baseline) for value in values]
     peak_index = int(np.argmax(signed))
@@ -550,8 +528,6 @@ def _judge_sweep(
         report["reason"] = "no_excursion"
     elif hold < int(settings["min_hold_frames"]):
         report["reason"] = "not_held"
-    elif residual > max(0.5 * magnitude, RETURN_BACK_FRACTION * peak):
-        report["reason"] = "did_not_return"
     else:
         report["passed"] = True
 
@@ -561,7 +537,7 @@ def _judge_open_mouth(
     poses: Sequence[FacePose],
     settings: Dict[str, float],
 ) -> None:
-    """Judge a mouth open: it starts shut, goes past the requirement, and comes back down."""
+    """Judge a mouth open: it starts shut, goes past the requirement and stays there."""
     values = _series(poses, "jaw_open")
     magnitude = float(report["magnitude"])
     peak = max(values)
@@ -586,8 +562,6 @@ def _judge_open_mouth(
         # the photo case: a printout of an open mouth is open at every frame, so it never
         # begins shut and the action is not a change of state
         report["reason"] = "mouth_not_shut"
-    elif end > start + MOUTH_RETURN_FRACTION * (peak - start):
-        report["reason"] = "mouth_still_open"
     else:
         report["passed"] = True
 
@@ -598,12 +572,13 @@ def _judge_blink(
     settings: Dict[str, float],
 ) -> None:
     """
-    Judge a blink: both eyes must shut together, briefly, and be open at both ends.
+    Judge a blink: both eyes must shut together, briefly, in a window where they were open.
 
     The eye series is deliberately not smoothed. A blink is one to a few frames long, and a
     median filter would erase exactly the transient this action is about; requiring both eyes
-    to dip on the same frames and the eyes to be open before and after is what keeps jitter
-    and a wink from reading as a blink.
+    to dip on the same frames is what keeps jitter and a wink from reading as a blink. The eyes
+    do not have to be open when the window ends: someone who closes them and holds them for a
+    moment is as live as someone who blinks.
     """
     dip = float(report["magnitude"])
     left = [pose.eye_a_open for pose in poses]
@@ -622,15 +597,11 @@ def _judge_blink(
     end = _baseline(mean[-3:])
     peak = 1.0 - min(left + right)
 
-    # "shut" here means shut relative to how open this person's eyes are at the ends of the
-    # window. An absolute cutoff would read a face whose eyes normally sit low as having held
-    # them shut for the whole window, and reject a blink that was performed correctly.
-    level = max(start, end)
-    dim = [value < level - BLINK_DIM_MARGIN for value in mean]
+    # "shut" here means shut relative to how open this person's eyes get in the window. An
+    # absolute cutoff would read a face whose eyes normally sit low as having held them shut
+    # for the whole window, and reject a blink that was performed correctly.
     open_level = max(mean)
-    # where "the eyes were open at this end of the window" means without assuming a fixed zero:
-    # the upper half of this person's own open-shut range over the whole window
-    upper_half = min(mean) + (open_level - min(mean)) / 2.0
+    dim = [value < open_level - BLINK_DIM_MARGIN for value in mean]
 
     report["peak"] = round(peak, 3)
     report["residual"] = round(abs(end - start), 3)
@@ -643,8 +614,8 @@ def _judge_blink(
         report["reason"] = "eyes_not_shut"
     elif sum(dim) >= BLINK_HELD_SHUT_FRAMES and sum(dim) / len(dim) > BLINK_MAX_FRACTION:
         report["reason"] = "eyes_held_shut"
-    elif open_level < EYES_OPEN_FLOOR or start < upper_half or end < upper_half:
-        # the eyes never opened, or the window opened or closed on a shut one
+    elif open_level < EYES_OPEN_FLOOR:
+        # the eyes never opened in this window, which is what a printout with shut eyes is
         report["reason"] = "eyes_not_open"
     else:
         report["passed"] = True
@@ -653,8 +624,6 @@ def _judge_blink(
 def _reject_reason(
     results: Sequence[Dict[str, Any]],
     passed: Sequence[Dict[str, Any]],
-    score: float,
-    score_threshold: float,
 ) -> Optional[str]:
     """
     Name the first thing that went wrong, in the order a caller should look at it.
@@ -673,8 +642,6 @@ def _reject_reason(
         return "action_not_completed"
     if not passed:
         return "no_motion"
-    if score < score_threshold:
-        return "low_liveness_score"
     return None
 
 
